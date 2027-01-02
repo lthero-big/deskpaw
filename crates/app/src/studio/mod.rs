@@ -4003,10 +4003,9 @@ mod tests {
         use std::time::Duration;
 
         let _alone = alone();
-        let Some(mut gpu) = cat_render::Offscreen::new().or_else(|_| cat_render::Offscreen::software()).ok() else {
+        let Ok(gpu) = cat_render::Offscreen::new().or_else(|_| cat_render::Offscreen::software()) else {
             return;
         };
-        gpu.set_sync_extras(false);
 
         let backing = 2.0f64;
         let size_pt = fit_logical_size(1280.0, 651.0);
@@ -4141,8 +4140,7 @@ mod tests {
         use host_plan::{fit_logical_size, FrameScheduler, LayerSlot, PatchDesc, ScrollBatch, ScrollController, ScrollPhase, ScrollSample};
         use std::time::Duration;
 
-        let mut gpu = cat_render::Offscreen::new().or_else(|_| cat_render::Offscreen::software()).unwrap();
-        gpu.set_sync_extras(false);
+        let gpu = cat_render::Offscreen::new().or_else(|_| cat_render::Offscreen::software()).unwrap();
         let backing = 2.0f64;
         let size_pt = fit_logical_size(1280.0, 651.0);
         let render_scale = ((size_pt.0 * backing) / 960.0) as f32;
