@@ -190,7 +190,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cat-audio"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "hound",
  "rodio",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "cat-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytemuck",
  "libm",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "cat-cursor"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "block2",
  "cat-audio",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "cat-effects"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cat-core",
  "libm",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "cat-render"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytemuck",
  "cat-core",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "cat-settings"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "cat-update"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cat-audio",
  "cat-core",
