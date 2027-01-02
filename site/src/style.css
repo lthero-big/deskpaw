@@ -622,18 +622,65 @@ html[data-lang='en'] .hero-display {
 }
 
 .primary-btn {
-  background: var(--stage-pill-bg);
-  color: var(--stage-pill-fg);
+  background: #0D1520;
+  color: #FFFFFF;
+  border-color: #0D1520;
+  box-shadow: 0 4px 0 #0D1520, 0 0 0 1.5px rgba(255, 255, 255, 0.92);
 }
 
-.primary-btn:disabled,
-.primary-btn[aria-disabled='true'] {
-  background: rgba(255, 255, 255, 0.72);
-  color: #1F2A3A;
-  border-color: rgba(13, 21, 32, 0.45);
-  border-style: dashed;
-  box-shadow: none;
-  cursor: not-allowed;
+.primary-btn .btn-icon {
+  color: #FFE047;
+}
+
+.primary-btn:hover {
+  background: #1B2940;
+  transform: translateY(-2px);
+  box-shadow: 0 6px 0 #0D1520, 0 0 0 1.5px rgba(255, 255, 255, 0.96);
+}
+
+.primary-btn:active {
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 #0D1520, 0 0 0 1.5px rgba(255, 255, 255, 0.92);
+}
+
+.primary-btn:focus-visible {
+  outline: 3px solid #FFFFFF;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px #0D1520;
+}
+
+.download-card .primary-btn {
+  box-shadow: 0 4px 0 rgba(13, 21, 32, 0.28);
+}
+
+.download-card .primary-btn:hover {
+  box-shadow: 0 6px 0 rgba(13, 21, 32, 0.32);
+}
+
+.download-card .primary-btn:active {
+  box-shadow: 0 2px 0 rgba(13, 21, 32, 0.28);
+}
+
+.download-card .primary-btn:focus-visible {
+  outline: 3px solid #FFFFFF;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px #0D1520;
+}
+
+.download-card .secondary-btn {
+  background: #FFFFFF;
+  color: #141923;
+  border-color: #141923;
+  box-shadow: 0 4px 0 #141923;
+}
+
+.download-card .secondary-btn:hover {
+  background: #F8FAFC;
+  box-shadow: 0 6px 0 #141923;
+}
+
+.download-card .secondary-btn:active {
+  box-shadow: 0 2px 0 #141923;
 }
 
 .secondary-btn {
@@ -642,10 +689,14 @@ html[data-lang='en'] .hero-display {
 }
 
 .ghost-btn {
-  background: #07203D;
-  color: #FFFFFF;
-  border-color: #07203D;
-  box-shadow: 0 4px 0 rgba(7, 32, 61, 0.35);
+  background: rgba(255, 255, 255, 0.26);
+  color: var(--stage-pill-fg);
+  border-color: var(--stage-shadow);
+  box-shadow: 0 4px 0 var(--stage-shadow);
+}
+
+.ghost-btn:hover {
+  background: rgba(255, 255, 255, 0.44);
 }
 
 .secondary-btn:hover,

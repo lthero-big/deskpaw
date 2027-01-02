@@ -13,7 +13,7 @@
     <link rel="canonical" href="https://lthero.cat/" />
     <meta
       name="description"
-      content="DeskPaw（桌爪）是轻巧可爱的桌面宠物，打开即跟着光标奔跑、换装、喂食与玩毛线球，首版面向 Windows 10/11。"
+      content="DeskPaw（桌爪）是轻巧可爱的桌面宠物，打开即跟着光标奔跑、换装、喂食与玩毛线球，现已发布 Windows 10/11 正式版。"
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://lthero.cat/" />
@@ -156,23 +156,23 @@
 
           <div class="hero-bottom">
             <p class="hero-lead" id="hero-lead">
-              这只追着你鼠标跑的小家伙不是视频，而是正在网页里实时运行的 DeskPaw 桌宠。内置 __DESKPAW_CHARACTER_COUNT__ 只动物、__DESKPAW_OUTFIT_COUNT__ 件服饰与 __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作，首版面向 Windows 10/11。
+              这只追着你鼠标跑的小家伙不是视频，而是正在网页里实时运行的 DeskPaw 桌宠。内置 __DESKPAW_CHARACTER_COUNT__ 只动物、__DESKPAW_OUTFIT_COUNT__ 件服饰与 __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作，现已发布 Windows 10/11 正式版。
             </p>
 
             <div class="hero-actions">
-              <button
-                type="button"
+              <a
                 class="pill-btn primary-btn"
                 id="download-btn"
-                disabled
-                aria-disabled="true"
+                href="https://github.com/lthero-big/deskpaw/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
                 aria-describedby="download-note"
               >
                 <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M12 3v11m0 0-4-4m4 4 4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
-                <span id="download-btn-text">Windows 版 · 即将发布</span>
-              </button>
+                <span id="download-btn-text">下载 Windows 版 v1.0.0</span>
+              </a>
 
               <a class="pill-btn secondary-btn" href="#animals" id="explore-btn">
                 <span id="explore-btn-text">往下滑看展示</span>
@@ -184,7 +184,7 @@
               </a>
             </div>
 
-            <p class="micro-note" id="download-note">首个正式版发布前暂不开放下载</p>
+            <p class="micro-note" id="download-note">v1.0.0 正式版已发布 · Windows 10/11 x64，解压即用</p>
             <p class="status-banner" id="mode-notice" role="status" hidden></p>
           </div>
         </div>
@@ -365,17 +365,23 @@
             </div>
 
             <div class="download-card">
-              <h3 class="download-card-title" id="download-card-title">Windows 首个正式版准备中</h3>
+              <h3 class="download-card-title" id="download-card-title">下载 Windows 正式版 v1.0.0</h3>
               <p class="download-card-body" id="download-card-body">
-                当前正在首个正式版发布前的收尾与实机打磨阶段，正式发布后将在此开放下载；欢迎先在上方体验区试玩，或到 GitHub 查看源码与进度。
+                DeskPaw Windows v1.0.0 正式版已发布，支持 Windows 10/11（64 位），解压即用、免安装运行；支持软件自动更新与 7 类独立内容包，也可先在上方体验区试玩。
               </p>
               <div class="download-card-actions">
-                <button type="button" class="pill-btn primary-btn" id="ending-download-btn" disabled aria-disabled="true">
+                <a
+                  class="pill-btn primary-btn"
+                  id="ending-download-btn"
+                  href="https://github.com/lthero-big/deskpaw/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
                   <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M12 3v11m0 0-4-4m4 4 4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
                   </svg>
-                  <span id="ending-download-btn-text">Windows 版 · 即将发布</span>
-                </button>
+                  <span id="ending-download-btn-text">下载 Windows 版 v1.0.0</span>
+                </a>
                 <a
                   class="pill-btn secondary-btn"
                   id="ending-repo-link"

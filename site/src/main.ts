@@ -1381,7 +1381,7 @@ class LandingApp {
     setText('hero-line-2', t.heroLines[1]);
     setText('hero-line-3', t.heroLines[2]);
     setText('hero-lead', t.heroLead(this.counts));
-    setText('download-btn-text', t.downloadSoon);
+    setText('download-btn-text', t.downloadCta);
     setText('download-note', t.downloadNote);
     setText('explore-btn-text', t.exploreBtn);
     setText('playground-jump-text', t.playgroundJumpBtn);
@@ -1454,7 +1454,7 @@ class LandingApp {
     }
     setText('download-card-title', t.ending.downloadCardTitle);
     setText('download-card-body', t.ending.downloadCardBody);
-    setText('ending-download-btn-text', t.downloadSoon);
+    setText('ending-download-btn-text', t.downloadCta);
     setText('ending-repo-link', t.footerRepoLink);
 
     setText('faq-eyebrow', t.ending.faqEyebrow);

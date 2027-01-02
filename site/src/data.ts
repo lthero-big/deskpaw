@@ -834,7 +834,7 @@ export interface CopyBundle {
   heroEyebrow: string;
   heroLines: [string, string, string];
   heroLead: (counts: CatalogCounts) => string;
-  downloadSoon: string;
+  downloadCta: string;
   downloadNote: string;
   exploreBtn: string;
   playgroundJumpBtn: string;
@@ -927,9 +927,9 @@ export const COPY: Record<Lang, CopyBundle> = {
     heroEyebrow: '正在此页实时运行 · 不是录播视频',
     heroLines: ['一只小宠', '跟着光标', '住进桌面'],
     heroLead: (c) =>
-      `这只追着你鼠标跑的小家伙不是视频，而是正在网页里实时运行的 DeskPaw 桌宠。内置 ${c.characters} 只动物、${c.outfits} 件服饰与 ${c.idleMoves} 种闲置小动作，首版面向 Windows 10/11。`,
-    downloadSoon: 'Windows 版 · 即将发布',
-    downloadNote: '首个正式版发布前暂不开放下载',
+      `这只追着你鼠标跑的小家伙不是视频，而是正在网页里实时运行的 DeskPaw 桌宠。内置 ${c.characters} 只动物、${c.outfits} 件服饰与 ${c.idleMoves} 种闲置小动作，现已发布 Windows 10/11 正式版。`,
+    downloadCta: '下载 Windows 版 v1.0.0',
+    downloadNote: 'v1.0.0 正式版已发布 · Windows 10/11 x64，解压即用',
     exploreBtn: '往下滑看展示',
     playgroundJumpBtn: '直接去体验区',
     fallbackNotice: '当前浏览器未启用 WebGL，无法运行实时宠物光标与互动体验区；页面已切换为静态预览图，文字介绍、切换展示与链接均可正常浏览。',
@@ -1036,11 +1036,11 @@ export const COPY: Record<Lang, CopyBundle> = {
       sysList: [
         '操作系统：Windows 10 / Windows 11（64 位）',
         '图形显示：默认 DirectX 12 硬件加速（无显卡时自动降级，亦提供 --display layered 兼容模式）',
-        '配置文件：保存在 %LOCALAPPDATA%\\DeskPaw，单文件免安装运行',
-        '后续计划：共用部分已与系统层分离，macOS 支持安排在首个正式版之后',
+        '配置文件：保存在 %LOCALAPPDATA%\\DeskPaw，解压即用、免安装运行',
+        '后续计划：共用部分已与系统层分离，macOS 版正在开发中',
       ],
-      downloadCardTitle: 'Windows 首个正式版准备中',
-      downloadCardBody: '当前正在首个正式版发布前的收尾与实机打磨阶段，正式发布后将在此开放下载；欢迎先在上方体验区试玩，或到 GitHub 查看源码与进度。',
+      downloadCardTitle: '下载 Windows 正式版 v1.0.0',
+      downloadCardBody: 'DeskPaw Windows v1.0.0 正式版已发布，支持 Windows 10/11（64 位），解压即用、免安装运行；支持软件自动更新与 7 类独立内容包，也可先在上方体验区试玩。',
       faqEyebrow: '常见问题',
       faqTitle: '你可能关心的几件事',
       faq: (c) => [
@@ -1061,8 +1061,8 @@ export const COPY: Record<Lang, CopyBundle> = {
           a: `当前程序已内置 ${c.characters} 只动物、${c.outfits} 件可单独混搭的服饰、${c.sets} 套主题搭配和 ${c.idleMoves} 种闲置小动作；后续新角色与服饰会通过更新或内容包持续补充。`,
         },
         {
-          q: '为什么现在下载按钮还不能点？',
-          a: '我们希望在首个正式版前完成多屏实机验证、清理与性能优化，因此发布前不放临时下载链接。首个正式版发布后将同步开放下载。',
+          q: '下载后需要安装吗？怎么移除？',
+          a: '无需安装。下载 Windows v1.0.0 压缩包并解压到任意目录，双击 deskpaw.exe 即可运行；配置文件保存在 %LOCALAPPDATA%\\DeskPaw。需要移除时，若开启过开机自启请先在设置页关闭，退出程序后直接清除程序目录即可。',
         },
       ],
     },
@@ -1104,9 +1104,9 @@ export const COPY: Record<Lang, CopyBundle> = {
     heroEyebrow: 'RUNNING LIVE RIGHT IN THIS PAGE · NOT A VIDEO',
     heroLines: ['A TINY PET', 'THAT CHASES', 'YOUR CURSOR'],
     heroLead: (c) =>
-      `The pet chasing your pointer right now isn't a video—it's a live DeskPaw pet running right in this tab. ${c.characters} built-in animals, ${c.outfits} outfit pieces, and ${c.idleMoves} idle moves, coming first to Windows 10/11.`,
-    downloadSoon: 'Windows · Coming Soon',
-    downloadNote: 'Downloads open with the first v1.0 release',
+      `The pet chasing your pointer right now isn't a video—it's a live DeskPaw pet running right in this tab. ${c.characters} built-in animals, ${c.outfits} outfit pieces, and ${c.idleMoves} idle moves—available now for Windows 10/11.`,
+    downloadCta: 'Download Windows v1.0.0',
+    downloadNote: 'v1.0.0 out now · Windows 10/11 x64, unzip and run',
     exploreBtn: 'Scroll the Showcase',
     playgroundJumpBtn: 'Jump to Playground',
     fallbackNotice: 'WebGL is unavailable in this browser, so the live pet cursor and interactive playground cannot run. Showing static previews instead; all text, showcase switching, and links remain readable.',
@@ -1213,11 +1213,11 @@ export const COPY: Record<Lang, CopyBundle> = {
       sysList: [
         'OS: Windows 10 / Windows 11 (64-bit)',
         'Graphics: Hardware-accelerated DirectX 12 by default (falls back automatically when no GPU is available, plus a --display layered compatibility mode)',
-        'Storage: Single portable executable; settings stored locally in %LOCALAPPDATA%\\DeskPaw',
-        'Roadmap: Shared core is separated from Windows code; macOS is planned after v1.0',
+        'Storage: Unzip-and-run portable archive; settings stored locally in %LOCALAPPDATA%\\DeskPaw',
+        'Roadmap: Shared core is separated from Windows code; macOS support is in progress',
       ],
-      downloadCardTitle: 'Windows v1.0 Release Coming Soon',
-      downloadCardBody: 'We are wrapping up final real-hardware verification and polish before v1.0. Try the live playground above or follow progress on GitHub.',
+      downloadCardTitle: 'Download Windows v1.0.0',
+      downloadCardBody: 'DeskPaw v1.0.0 for Windows 10/11 (x64) is out now. Unzip and run with no installer required, with signed auto-updates and 7 independent content pack types—or try the live playground above first.',
       faqEyebrow: 'FAQ',
       faqTitle: 'Common Questions',
       faq: (c) => [
@@ -1238,8 +1238,8 @@ export const COPY: Record<Lang, CopyBundle> = {
           a: `Right now DeskPaw includes ${c.characters} built-in animals, ${c.outfits} individual garment pieces, ${c.sets} theme sets, and ${c.idleMoves} idle moves—with more planned via future updates and content packs.`,
         },
         {
-          q: 'Why is the download button disabled?',
-          a: 'We are finishing final pre-release checks, cleanup, and Windows hardware testing before publishing v1.0. Downloads will open here as soon as v1.0 ships.',
+          q: 'How do I install or uninstall DeskPaw?',
+          a: 'No installer needed. Download the Windows v1.0.0 zip from GitHub Releases, unzip it anywhere, and double-click deskpaw.exe to run. Settings live in %LOCALAPPDATA%\\DeskPaw. To remove it, turn off Launch at Startup in Settings if enabled, quit DeskPaw, and delete the folder.',
         },
       ],
     },
