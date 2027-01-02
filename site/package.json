@@ -6,6 +6,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:no-wasm": "node scripts/build.mjs --skip-wasm",
+    "check:version": "node scripts/check-release-version.mjs",
     "typecheck": "tsc --noEmit",
     "preview": "node scripts/build.mjs --serve"
   },

@@ -6,16 +6,16 @@
 
 简体中文 · [English](README.en.md)
 
-[![Release v1.0.0](https://img.shields.io/badge/release-v1.0.0-0D1520?style=flat-square)](https://github.com/lthero-big/deskpaw/releases/latest)
+[![Release v1.0.1](https://img.shields.io/badge/release-v1.0.1-0D1520?style=flat-square)](https://github.com/lthero-big/deskpaw/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?style=flat-square)](#下载与安装)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-EA580C?style=flat-square)](#项目架构与文档)
 [![License](https://img.shields.io/badge/license-MITNC--1.1-475569?style=flat-square)](LICENSE)
 
 <br/>
 
-[![下载 Windows v1.0.0](https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20%E4%B8%8B%E8%BD%BD%20Windows%20v1.0.0-0D1520?style=for-the-badge)](https://github.com/lthero-big/deskpaw/releases/latest)&nbsp;&nbsp;[![官网在线体验](https://img.shields.io/badge/%F0%9F%8C%90%20%E5%AE%98%E7%BD%91%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C%20lthero.cat-3AA8FF?style=for-the-badge)](https://lthero.cat/)
+[![下载 Windows v1.0.1](https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20%E4%B8%8B%E8%BD%BD%20Windows%20v1.0.1-0D1520?style=for-the-badge)](https://github.com/lthero-big/deskpaw/releases/latest)&nbsp;&nbsp;[![官网在线体验](https://img.shields.io/badge/%F0%9F%8C%90%20%E5%AE%98%E7%BD%91%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C%20lthero.cat-3AA8FF?style=for-the-badge)](https://lthero.cat/)
 
-**[最新版发布页](https://github.com/lthero-big/deskpaw/releases/latest)** · **[ZIP 压缩包直链（v1.0.0）](https://github.com/lthero-big/deskpaw/releases/download/v1.0.0/DeskPaw-1.0.0-windows-x64.zip)** · **[便携单文件直链（v1.0.0）](https://github.com/lthero-big/deskpaw/releases/download/v1.0.0/deskpaw-1.0.0.exe)** · **[官网在线试玩](https://lthero.cat/)**
+**[最新版发布页](https://github.com/lthero-big/deskpaw/releases/latest)** · **[ZIP 压缩包直链（v1.0.1）](https://github.com/lthero-big/deskpaw/releases/download/v1.0.1/DeskPaw-1.0.1-windows-x64.zip)** · **[便携单文件直链（v1.0.1）](https://github.com/lthero-big/deskpaw/releases/download/v1.0.1/deskpaw-1.0.1.exe)** · **[官网在线试玩](https://lthero.cat/)**
 
 [下载与安装](#下载与安装) · [界面截图](#界面截图) · [核心特性](#核心特性) · [隐私与安全](#隐私与安全) · [项目架构与文档](#项目架构与文档) · [来源与许可](#来源与许可)
 
@@ -30,12 +30,13 @@
 | 渠道 | 说明 | 下载地址 |
 |---|---|---|
 | **GitHub Releases（推荐）** | 始终指向最新正式版与更新日志 | [releases/latest](https://github.com/lthero-big/deskpaw/releases/latest) |
-| **Windows x64 压缩包** | `v1.0.0` 标准分发包，解压即用 | [DeskPaw-1.0.0-windows-x64.zip](https://github.com/lthero-big/deskpaw/releases/download/v1.0.0/DeskPaw-1.0.0-windows-x64.zip) |
-| **Windows x64 便携单文件** | `v1.0.0` 单文件免安装，双击直开 | [deskpaw-1.0.0.exe](https://github.com/lthero-big/deskpaw/releases/download/v1.0.0/deskpaw-1.0.0.exe) |
+| **Windows x64 压缩包** | `v1.0.1` 标准分发包，解压即用 | [DeskPaw-1.0.1-windows-x64.zip](https://github.com/lthero-big/deskpaw/releases/download/v1.0.1/DeskPaw-1.0.1-windows-x64.zip) |
+| **Windows x64 便携单文件** | `v1.0.1` 单文件免安装，双击直开 | [deskpaw-1.0.1.exe](https://github.com/lthero-big/deskpaw/releases/download/v1.0.1/deskpaw-1.0.1.exe) |
 | **网页免安装体验** | 浏览器实时 WebGL2 试玩换装与互动 | [https://lthero.cat/](https://lthero.cat/) |
 
 - **系统要求**：Windows 10 / 11（64 位），默认 DirectX 12 硬件加速，无显卡自动降级（macOS 版开发中）。
 - **快速上手**：解压运行 `deskpaw.exe` 即可出现小宠并打开设置窗；按 `Ctrl+Alt+Shift+C` 或右键托盘随时显示/隐藏。
+- **首个内容包**：新增海狸、鲨鱼、鳄鱼、熊猫、白菜狗，需要 `v1.0.1`，在软件里点「更新」即可安装。
 - **SmartScreen 提示**：当前版本未购置商业代码签名证书，首次运行若弹出 Windows SmartScreen 拦截，点击 **更多信息 → 仍要运行** 即可。
 
 ## 界面截图
