@@ -24,6 +24,10 @@ fn owner_name(hwnd: windows::Win32::Foundation::HWND) -> Option<String> {
     Some(path.file_name()?.to_str()?.to_owned())
 }
 
+pub fn contains(screen: Option<RECT>, pt: POINT) -> bool {
+    screen.is_some_and(|r| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
+}
+
 pub fn fullscreen() -> Option<RECT> {
     unsafe {
         let hwnd = GetForegroundWindow();

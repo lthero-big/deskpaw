@@ -423,9 +423,9 @@ fn follow_mouse(
     let mut startup_backoff = Backoff::for_startup(*entry == update::Entry::Background);
     let mut waited_content = false;
     let mut early_notices = Vec::new();
-    let first = loop {
+    let (first, first_presented) = loop {
         let ready = !fault::startup_not_ready("startup-display", 2) && desktop::ready();
-        let attempt: Result<Presenter> = if !ready {
+        let attempt: Result<(Presenter, bool)> = if !ready {
             Err("桌面或显示设备尚未就绪".into())
         } else {
             largest = desktop::largest_scale();
@@ -488,7 +488,7 @@ fn follow_mouse(
                             }
                             first
                                 .show(&overlay, desktop::point(scene.feet()), Frame::new(largest.max(scale)), &scene, scale)
-                                .map(|()| first)
+                                .map(|presented| (first, presented))
                         }
                     }
                 }
@@ -526,10 +526,16 @@ fn follow_mouse(
     window::RESTART.set(tray.restart);
     // 仅在第一帧成功且允许显示时才把窗口放到桌面，避免全屏启动时闪现。
     const SCREEN_POLL_MS: u32 = 150;
-    let mut visible = false;
-    let mut fullscreen = cat_core::Fullscreen::default();
-    let mut covered = None;
-    let mut next_check = Instant::now();
+    let mut covered = notice::fullscreen();
+    let mut next_check = Instant::now() + Duration::from_millis(SCREEN_POLL_MS.into());
+    let s = store.settings();
+    let pt = if s.follow_cursor { cursor().unwrap_or(at) } else { desktop::point(scene.feet()) };
+    let mut fullscreen =
+        cat_core::Fullscreen::at_startup(s.hide_fullscreen && origin.is_none() && notice::contains(covered, pt));
+    let mut visible = first_presented && s.enabled && !fullscreen.hidden();
+    if visible {
+        overlay.show(true);
+    }
     let mut activity = cat_core::InputActivity::default();
     let mut last_cursor = at;
     let mut pending_notices = Vec::new();
@@ -954,8 +960,7 @@ fn follow_mouse(
             fullscreen = Default::default();
         } else if poll_screen {
             let pt = if s.follow_cursor { at } else { desktop::point(scene.feet()) };
-            fullscreen
-                .sample(covered.is_some_and(|r| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom));
+            fullscreen.sample(notice::contains(covered, pt));
         }
         let hidden = fullscreen.hidden();
         if hidden && listening && overlay.listen(false).is_ok() {
@@ -1019,7 +1024,7 @@ fn follow_mouse(
         let stale = news.settings_changed || dot_checked.elapsed() > Duration::from_secs(2);
         let s = store.settings();
         let show = s.show_dot;
-        if !follow || !s.hide_pointer || popup.is_some() {
+        if !visible || !follow || !s.hide_pointer || popup.is_some() {
             dot = None;
             pointer::restore();
         } else if replace_pointer && now >= pointer_retry && (dot != Some((dot_scale, show)) || stale) {
@@ -1184,23 +1189,24 @@ fn follow_mouse(
             }
             None if preparing.as_ref().is_some_and(|job| job.is_finished()) => {
                 Presenter::new(options.display, &overlay, room, preparing.take().unwrap())
-                    .and_then(|mut p| p.show(&overlay, feet, room, &scene, scale).map(|()| p))
-                    .map(|p| {
+                    .and_then(|mut p| p.show(&overlay, feet, room, &scene, scale).map(|presented| (p, presented)))
+                    .map(|(p, presented)| {
                         log(&format!("已重新准备显示：{}", p.gpu_name()));
                         presenter = Some(p);
                         backoff.recovered(Instant::now());
+                        presented
                     })
             }
             None if preparing.is_none() && backoff.ready(now) => {
                 gap = Some(PumpGap::new("重建"));
                 fault.rebuild().and_then(|()| {
                     preparing = Some(present::prepare(&scene.character, catalog.clone(), store.settings())?);
-                    Ok(())
+                    Ok(false)
                 })
             }
-            None => Ok(()),
+            None => Ok(false),
         };
-        if !visible && shown.is_ok() && presenter.is_some() {
+        if !visible && matches!(shown, Ok(true)) {
             overlay.show(true);
             visible = true;
         }

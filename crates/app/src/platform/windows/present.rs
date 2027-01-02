@@ -130,7 +130,9 @@ impl Presenter {
     }
 
     /// 显示一帧，脚底在 `feet`。`room` 只在屏幕增减或改了缩放比例时才变，这时才重建。
-    pub fn show(&mut self, overlay: &Overlay, feet: POINT, room: Frame, scene: &Scene, scale: f64) -> Result<()> {
+    /// 仅在提交新画面后返回 true。跳帧时隐藏的窗口应继续等待。
+    pub fn show(&mut self, overlay: &Overlay, feet: POINT, room: Frame, scene: &Scene, scale: f64) -> Result<bool> {
+        let mut presented = true;
         let corner = |f: &Frame| POINT { x: feet.x - f.feet.0 as i32, y: feet.y - f.feet.1 as i32 };
         match self {
             Self::Direct { surface, config, gpu, frame, at } => {
@@ -149,8 +151,11 @@ impl Presenter {
                         gpu.present(next, frame, scene, scale)?;
                     }
                     // 跳过这一帧，下一帧再试。
-                    wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {}
-                    wgpu::CurrentSurfaceTexture::Outdated => surface.configure(&gpu.device, config),
+                    wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => presented = false,
+                    wgpu::CurrentSurfaceTexture::Outdated => {
+                        surface.configure(&gpu.device, config);
+                        presented = false;
+                    }
                     wgpu::CurrentSurfaceTexture::Lost => return Err("窗口画面已丢失".into()),
                     wgpu::CurrentSurfaceTexture::Validation => return Err("窗口画面无效".into()),
                 }
@@ -169,7 +174,7 @@ impl Presenter {
         if let Some(e) = gpu.fault() {
             return Err(format!("显卡设备已丢失或出错（{e}）").into());
         }
-        Ok(())
+        Ok(presented)
     }
 }
 

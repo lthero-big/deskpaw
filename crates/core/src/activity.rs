@@ -1,10 +1,14 @@
-/// Require two successive samples before changing visibility in either direction.
+/// After startup, require two successive samples before changing visibility in either direction.
 #[derive(Default)]
 pub struct Fullscreen {
     hidden: bool,
     pending: bool,
 }
 impl Fullscreen {
+    pub fn at_startup(covered: bool) -> Self {
+        Self { hidden: covered, pending: false }
+    }
+
     pub fn sample(&mut self, covered: bool) {
         if self.pending && covered != self.hidden {
             self.hidden = covered;
@@ -81,6 +85,20 @@ impl InputActivity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_applies_immediately_then_requires_confirmation() {
+        for covered in [true, false] {
+            let mut f = Fullscreen::at_startup(covered);
+            assert_eq!(f.hidden(), covered);
+            for sample in [!covered, covered, !covered] {
+                f.sample(sample);
+                assert_eq!(f.hidden(), covered);
+            }
+            f.sample(!covered);
+            assert_eq!(f.hidden(), !covered);
+        }
+    }
+
     #[test]
     fn coverage_and_focus_changes() {
         let screen = [-1920, 0, 0, 1080];
