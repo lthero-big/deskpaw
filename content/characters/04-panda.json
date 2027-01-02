@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "category": "other",
+  "footprint": "bear",
+  "id": "panda",
+  "name": "熊猫",
+  "word": "MUNCH!",
+  "accent": "67A85E",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1.26, "head": 1.08, "body_length": 0.94, "leg_length": 0.84, "head_width": 1.14 },
+  "coat": { "pattern": "panda", "fur": "FAF7F0", "fur2": "22242A" },
+  "eyes": { "color": "F6F8FC", "pupil": "121419", "pupil_size": 0.72, "size": 0.84 },
+  "ears": { "shape": "round", "size": 0.92 },
+  "muzzle": { "base_radius": 9.5, "length": 12.0, "tip_radius": 6.8, "drop": 5.8, "blend": 5.0, "color": "FAF7F0" },
+  "nose": { "reach": 1.08, "drop": 0.24, "width": 0.14, "height": 0.10, "color": "1E2026", "smile": true },
+  "tail": { "shape": "puff", "size": 0.72, "white": false },
+  "outline": { "color": "FAFAF7", "width": 1 }
+}

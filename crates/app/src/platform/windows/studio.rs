@@ -17,6 +17,9 @@ use windows::{
             LibraryLoader::GetModuleHandleW,
             Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
             Ole::CF_UNICODETEXT,
+            Threading::{
+                CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
+            },
         },
         UI::{
             Input::{
@@ -388,14 +391,28 @@ fn run(
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         let start = Instant::now();
+        // 仅互动时使用高精度单次唤醒。旧版 Windows 不支持时回退到消息超时。
+        let timer = CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+            .ok()
+            .map(|h| windows::core::Owned::new(h));
+        let mut last = start;
         let mut next = start;
         let mut dirty = true;
         let mut pixels: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
         let mut wheel = 0;
         let mut tracking_leave = false;
         loop {
-            let wait = next.saturating_duration_since(Instant::now()).as_millis() as u32 + 1;
-            MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            let remaining = next.saturating_duration_since(Instant::now());
+            if !dirty && !remaining.is_zero() {
+                let timeout = remaining.as_nanos().div_ceil(1_000_000) as u32;
+                let due = -(remaining.as_nanos().div_ceil(100) as i64);
+                let armed = timer.as_deref().filter(|h| {
+                    ui.is_interacting()
+                        && !IsIconic(hwnd).as_bool()
+                        && SetWaitableTimer(**h, &due, 0, None, None, false).is_ok()
+                });
+                MsgWaitForMultipleObjectsEx(armed.map(std::slice::from_ref), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
             loop {
                 match requests.try_recv() {
                     Err(TryRecvError::Empty) => break,
@@ -618,12 +635,20 @@ fn run(
                 GetClientRect(hwnd, &mut area)?;
                 dirty = true;
             }
-            if !dirty && Instant::now() < next {
+            let now = Instant::now();
+            let interval = ui.frame_interval();
+            // 从静置切入互动时缩短当前等待；提前提交输入帧不能累加未来的等待时间。
+            if ui.is_interacting() && next <= last + Duration::from_millis(33) {
+                next = next.min(last + interval);
+            }
+            if !dirty && now < next {
                 continue;
             }
-            next = (next + ui.frame_interval()).max(Instant::now());
+            last = now;
+            next = now + interval;
             dirty = false;
             if IsIconic(hwnd).as_bool() {
+                next = now + Duration::from_millis(250);
                 ui.expose();
                 continue;
             }

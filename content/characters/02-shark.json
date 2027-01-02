@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "category": "other",
+  "footprint": "dot",
+  "id": "shark",
+  "name": "鲨鱼",
+  "word": "CHOMP!",
+  "accent": "6786A0",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1.28, "head": 1.06, "body_length": 1.04, "leg_length": 0.54, "head_width": 1.0 },
+  "coat": { "pattern": "belly", "fur": "6786A0", "fur2": "F0F4F8" },
+  "eyes": { "color": "1E2833", "pupil": "10161D", "pupil_size": 0.88, "size": 0.82 },
+  "ears": { "shape": "none", "size": 1 },
+  "muzzle": { "base_radius": 10.6, "length": 16.5, "tip_radius": 7.6, "drop": 4.6, "blend": 5.8 },
+  "tail": { "shape": "fin", "length": 0.84, "fin_size": 0.94 },
+  "outline": { "color": "FAFAF7", "width": 1 },
+  "extras": [
+    {
+      "on": "body",
+      "from": [2.8, 0.0, -5.2],
+      "to": [-8.8, 0.0, 14.5],
+      "radii": [5.6, 2.0],
+      "blend": 5.5
+    },
+    {
+      "on": "head",
+      "from": [22.4, 0.0, -10.2],
+      "to": [15.4, 7.8, -8.0],
+      "radii": [2.1, 1.35],
+      "blend": 1.4,
+      "mirror": true,
+      "color": "2F4052"
+    },
+    {
+      "on": "head",
+      "from": [22.2, 2.9, -7.6],
+      "to": [21.9, 3.0, -9.2],
+      "radii": [1.05, 0.62],
+      "mirror": true,
+      "color": "FFFFFF",
+      "trim": true
+    },
+    {
+      "on": "head",
+      "from": [23.3, 0.0, -7.5],
+      "to": [23.0, 0.0, -9.2],
+      "radii": [1.1, 0.62],
+      "color": "FFFFFF",
+      "trim": true
+    }
+  ]
+}

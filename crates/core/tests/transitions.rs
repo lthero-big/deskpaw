@@ -1041,6 +1041,215 @@ fn call_duck_tail_wings_and_beak_stay_smooth_across_transitions() {
     });
 }
 
+fn load_content_pack_five() -> Vec<Character> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/characters");
+    let (chars, bad) = load_dir(&dir).expect("应能读取 content/characters");
+    assert!(bad.is_empty(), "content/characters 存在坏文件：{bad:?}");
+    assert_eq!(chars.len(), 5, "应包含五个正式扩展角色");
+    chars
+}
+
+/// 白菜狗在坐姿、打字与摔倒、打滚、走、跑、趴睡互相切换时，
+/// 全部菜叶端点（含 roll_x/roll_y 翻滚角经过 0.01 弧度处）逐帧平滑过渡，无突跳。
+#[test]
+fn cabbage_leaf_endpoints_stay_smooth_across_sit_type_fall_roll_walk_sleep() {
+    let chars = load_content_pack_five();
+    let cab = chars.iter().find(|c| c.id == "cabbage-dog").expect("应有白菜狗");
+
+    let leaf_endpoints = |body: &Puppet, state: &State| -> Vec<([f32; 3], [f32; 3])> {
+        let Drawing::Rig(r) = body.draw(state) else { unreachable!() };
+        r.prims
+            .iter()
+            .filter(|p| (p.info[0] - 10.0).abs() < 0.1 && p.info[3] > 2.5 && p.info[3] < 4.5)
+            .map(|p| ([p.a[0], p.a[1], p.a[2]], [p.b[0], p.b[1], p.b[2]]))
+            .collect()
+    };
+
+    let mut rng = Rng::new(42);
+    let pairs: [(Act, Act); 12] = [
+        (Act::Sit, Act::Fall),
+        (Act::Sit, Act::Roll),
+        (Act::Sit, Act::Walk),
+        (Act::Sit, Act::Sleep),
+        (Act::Type, Act::Fall),
+        (Act::Type, Act::Roll),
+        (Act::Type, Act::Walk),
+        (Act::Type, Act::Sleep),
+        (Act::Fall, Act::Sit),
+        (Act::Roll, Act::Sit),
+        (Act::Walk, Act::Sit),
+        (Act::Sleep, Act::Type),
+    ];
+
+    for (from, to) in pairs {
+        for heading in [-0.85f32, -0.05] {
+            let mut state = State::still(from, if from == Act::Sleep { 1.4 } else { 0.8 }, heading, 1.6);
+            if from == Act::Type {
+                state.key_show = 1.0;
+            }
+            if from == Act::Roll {
+                state.roll_angle = 1.0;
+            }
+            let mut body = Puppet::new(cab);
+            body.snap(&state);
+            let mut prev = leaf_endpoints(&body, &state);
+            assert_eq!(prev.len(), 7, "白菜狗应有 7 片菜叶图元");
+            let mut max_step = 0.0f32;
+            let mut max_at = 0usize;
+            for n in 0..90 {
+                if n == 6 {
+                    state.play(to, true);
+                }
+                if to == Act::Roll && n >= 6 {
+                    // 真实滚轮加速曲线：从静止平滑加速旋转，避免在 Sit 刚切换首帧瞬间叠加满速角速度。
+                    let k = ((n - 6) as f32 / 18.0).min(1.0);
+                    state.roll_angle = wrap_angle(state.roll_angle + 0.14 * k);
+                } else if from == Act::Roll && n >= 6 {
+                    state.roll_angle *= 0.85;
+                } else if to == Act::Type && n >= 6 {
+                    state.key_show = (state.key_show + 0.1).min(1.0);
+                }
+                let before_state = state.clone();
+                let before_draw = body.draw(&before_state);
+                state.step(DT as f32, &mut rng);
+                body.tick(&state, DT as f32);
+                compare(&before_state, before_draw, &state, body.draw(&state), &format!("cab {from:?}->{to:?}"), n);
+                let now = leaf_endpoints(&body, &state);
+                assert_eq!(now.len(), 7);
+                let step = prev
+                    .iter()
+                    .zip(&now)
+                    .map(|((a0, b0), (a1, b1))| {
+                        let da = (a0[0] - a1[0]).hypot(a0[1] - a1[1]);
+                        let db = (b0[0] - b1[0]).hypot(b0[1] - b1[1]);
+                        da.max(db)
+                    })
+                    .fold(0.0f32, f32::max);
+                if step > max_step {
+                    max_step = step;
+                    max_at = n;
+                }
+                prev = now;
+            }
+            let lim = if matches!(from, Act::Fall | Act::Roll) || matches!(to, Act::Fall | Act::Roll) {
+                18.0
+            } else {
+                12.0
+            };
+            assert!(
+                max_step <= lim,
+                "白菜狗 {from:?}->{to:?} (h={heading}) 菜叶端点单帧突跳 {max_step:.2}px (frame #{max_at} > {lim})"
+            );
+        }
+    }
+
+    // 连续剧本：站 -> 坐 -> 打字 -> 打滚 -> 摔倒 -> 趴睡 -> 醒来 -> 站
+    let mut state = State::still(Act::Idle, 0.5, -0.85, 1.6);
+    let mut body = Puppet::new(cab);
+    body.snap(&state);
+    let mut prev = leaf_endpoints(&body, &state);
+    let script = [
+        (0usize, Act::Idle),
+        (30, Act::Sit),
+        (90, Act::Type),
+        (150, Act::Roll),
+        (210, Act::Fall),
+        (290, Act::Sleep),
+        (350, Act::Wake),
+        (410, Act::Idle),
+    ];
+    let mut max_seq = 0.0f32;
+    for n in 0..450 {
+        if let Some(&(_, next_act)) = script.iter().find(|&&(f, _)| f == n) {
+            state.play(next_act, true);
+        }
+        if state.act == Act::Roll {
+            state.roll_angle = wrap_angle(state.roll_angle + 0.14);
+        } else {
+            state.roll_angle *= 0.85;
+        }
+        state.step(DT as f32, &mut rng);
+        body.tick(&state, DT as f32);
+        let now = leaf_endpoints(&body, &state);
+        let step = prev
+            .iter()
+            .zip(&now)
+            .map(|((a0, b0), (a1, b1))| (a0[0] - a1[0]).hypot(a0[1] - a1[1]).max((b0[0] - b1[0]).hypot(b0[1] - b1[1])))
+            .fold(0.0f32, f32::max);
+        max_seq = max_seq.max(step);
+        assert!(step <= 18.0, "白菜狗连续剧本 frame #{n} ({:?}) 菜叶突跳 {step:.2}px", state.act);
+        prev = now;
+    }
+    eprintln!("cabbage-dog 连续剧本菜叶最大单帧位移: {max_seq:.2}px");
+}
+
+/// 五个扩展角色覆盖全部动作首帧、全部闲置小动作、全部玩具、打字与睡醒追光标过渡，均无硬切。
+#[test]
+fn content_pack_five_characters_transitions_toys_idle_typing_are_smooth() {
+    let chars = load_content_pack_five();
+    let mut rng = Rng::new(7);
+    for c in &chars {
+        // 1. 全动作两两首帧切换
+        let mut body = Puppet::new(c);
+        for from in Act::ALL {
+            for to in Act::ALL {
+                for n in [10, 45] {
+                    let prev = State::still(from, n as f32 / 60., -1.2, 1.8);
+                    body.snap(&prev);
+                    let before = body.draw(&prev);
+                    let mut state = prev.clone();
+                    state.play(to, true);
+                    state.step(DT as f32, &mut rng);
+                    body.tick(&state, DT as f32);
+                    compare(&prev, before, &state, body.draw(&state), &c.id, n);
+                }
+            }
+        }
+        // 2. 全部内置闲置小动作（进入、完成、打断）
+        for m in MoveLibrary::builtin().items() {
+            let mut s = State::still(Act::Idle, 0.5, -0.85, 1.6);
+            body.snap(&s);
+            let end = (m.duration() * 60.0).round() as usize;
+            for n in 0..end + 24 {
+                let before = s.clone();
+                let draw_before = body.draw(&s);
+                if n == 0 {
+                    s.play(Act::Idle, true);
+                    s.idle_move = Some(m.clone());
+                } else if n == end {
+                    s.play(Act::Walk, true);
+                }
+                s.step(DT as f32, &mut rng);
+                body.tick(&s, DT as f32);
+                compare(&before, draw_before, &s, body.draw(&s), &format!("{}-{}", c.id, m.id()), n);
+            }
+        }
+        // 3. 完整 Follower 剧本：玩具 -> 打字 -> 滚动 -> 睡着 -> 醒来追光标
+        let mut cat = Follower::new(c.anchor, 7);
+        cat.size = 0.72;
+        cat.toy = Plaything::Any;
+        cat.idle_moves = true;
+        cat.keyboard_interact = true;
+        cat.jump(p2(500., 500.));
+        body.snap(&cat.state);
+        for n in 0..1100 {
+            let input = match n {
+                0..650 => MouseSample { p: p2(500., 500.), ..Default::default() },
+                650..740 => MouseSample {
+                    p: p2(500., 500.),
+                    typed: n % 6 == 0,
+                    key_zone: (n % 6 == 0).then_some(KeyZone::ALL[(n / 6) % 15]),
+                    ..Default::default()
+                },
+                740..780 => MouseSample { p: p2(500., 500.), scroll: 3.0, ..Default::default() },
+                780..900 => MouseSample { p: p2(950., 540.), ..Default::default() },
+                _ => MouseSample { p: p2(500., 500.), ..Default::default() },
+            };
+            check(&mut cat, &mut body, input, &format!("pack5-{}", c.id), n);
+        }
+    }
+}
+
 #[test]
 fn sleepy_duck_transitions_and_drowsy_behaviors_are_smooth() {
     let duck = builtins().into_iter().find(|c| c.id == "duck").expect("内置应有柯尔鸭");

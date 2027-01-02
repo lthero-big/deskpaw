@@ -521,6 +521,72 @@ fn generic_body_parts_content_pack_validates_installs_and_enforces_prim_limits()
 }
 
 #[test]
+fn repository_content_pack_five_characters_pack_decode_and_fit_all_outfits() {
+    use cat_core::{Category, Look, Outfit, Puppet, Slot, State, Worn};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+    let packed = content::pack(&root).expect("仓库 content/ 目录应可直接打包");
+    let decoded = content::decode(&packed, Version(1, 0, 0), BUILTIN).expect("内容包应通过全部解码与图元预算校验");
+
+    // 内置角色数（不含这 5 个扩展角色）加上内容包 5 个共 base + 5 个
+    let builtins = cat_core::builtins();
+    let base = builtins.len();
+    assert!(base >= 20, "内置角色数异常：{base}");
+    assert_eq!(decoded.characters.len(), base + 5);
+    for id in ["beaver", "shark", "crocodile", "panda", "cabbage-dog"] {
+        assert!(!builtins.iter().any(|c| c.id == id), "内置角色不应包含内容包角色 {id}");
+    }
+
+    let expected: [(&str, &str, Category, &str, Option<&str>, usize); 5] = [
+        ("beaver", "海狸", Category::Other, "web", None, 29),
+        ("shark", "鲨鱼", Category::Other, "dot", None, 31),
+        ("crocodile", "鳄鱼", Category::Other, "web", None, 30),
+        ("panda", "熊猫", Category::Other, "bear", None, 19),
+        ("cabbage-dog", "白菜狗", Category::Dog, "dog", Some("dog-small"), 28),
+    ];
+
+    let st = State::still(cat_core::Act::Idle, 0.6, -0.85, 1.6);
+    for (id, name, cat, fp, want_voice, want_bare) in expected {
+        let ch = decoded.selected(id);
+        assert_eq!(ch.id, id);
+        assert_eq!(ch.name, name);
+        assert_eq!(ch.category, cat, "{id} 分类不符");
+        assert_eq!(ch.voice.as_deref(), want_voice, "{id} voice 字段不符");
+        assert_eq!(ch.purr, None, "{id} 不应配置猫呼噜");
+        if let Some(voice_id) = want_voice {
+            assert!(decoded.sounds.get(voice_id).is_some(), "{id} 引用的内置声组 {voice_id} 应存在");
+        }
+        let Look::Quadruped(spec) = &ch.look else { panic!("{id} 应为四足角色") };
+        assert_eq!(spec.footprint, fp, "{id} 脚印不符");
+        assert!(decoded.footprints.shape(fp).is_some(), "{id} 引用的脚印形状 {fp} 应存在");
+        assert_eq!(ch.bare_prims(), want_bare, "{id} 裸身图元数变动");
+        assert!(ch.max_prims(&decoded.wardrobe) <= cat_core::quadruped::MAX_PRIMS, "{id} 满装超上限");
+
+        // 逐件穿戴全部内置服装无报错
+        let mut puppet = Puppet::with_wardrobe(ch, &decoded.wardrobe);
+        for g in decoded.wardrobe.items() {
+            let mut o = Outfit::default();
+            o.wear_slot(g.slot, Some(Worn::new(&g.id)), &decoded.wardrobe);
+            let probs = puppet.wear(&o, &decoded.wardrobe);
+            assert!(probs.is_empty(), "{id} 穿 {} 报错：{probs:?}", g.id);
+            puppet.snap(&st);
+            let cat_core::Drawing::Rig(r) = puppet.draw(&st) else { unreachable!() };
+            assert!(r.prims.len() <= cat_core::quadruped::MAX_PRIMS);
+        }
+        // 最重组合同样不超上限
+        let mut heavy = Outfit::default();
+        for slot in Slot::ALL {
+            let g = decoded.wardrobe.in_slot(slot).max_by_key(|g| g.cost());
+            heavy.set(slot, g.map(|g| Worn::new(&g.id)));
+        }
+        heavy.sanitize(&decoded.wardrobe);
+        assert!(puppet.wear(&heavy, &decoded.wardrobe).is_empty());
+        puppet.snap(&st);
+        let cat_core::Drawing::Rig(r) = puppet.draw(&st) else { unreachable!() };
+        assert!(r.prims.len() <= cat_core::quadruped::MAX_PRIMS);
+    }
+}
+
+#[test]
 fn signed_preview_skips_unknown_and_owned_items_and_cancel_keeps_snapshot() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

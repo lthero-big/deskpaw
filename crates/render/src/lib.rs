@@ -566,79 +566,235 @@ fn halve(i: &image::RgbaImage) -> image::RgbaImage {
     })
 }
 
-/// 网页端精简渲染器：只编译四足角色的 `cat.wgsl` 一条管线，跳过网页端未使用的贴纸与小图着色器，
-/// 同时让 LTO 在 wasm32 产物中裁掉图片解码依赖，减少下载体积与着色器编译耗时。
+/// 网页端精简渲染器：采用 `Rgba32Float` 贴图 `textureLoad` 规避 Windows ANGLE/D3D11 (FXC)
+/// 动态 uniform 结构体数组编译瓶颈，仅按需编译基础管线（`cat.wgsl`）或扩展管线（`cat_extras.wgsl`），
+/// 桌面端 `cat.wgsl` 与 `Renderer` 保持原样零改动。
+#[cfg(target_arch = "wasm32")]
+fn create_web_rig_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("web cat layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_rig_wgsl(extras: bool) -> String {
+    let raw = if extras { include_str!("cat_extras.wgsl") } else { include_str!("cat.wgsl") };
+    // 网页端消除全部动态 uniform 结构体数组索引（pr[i]、pr[win]、pr[belly_limb_i]、u.paint[part]、u.drapes[di]）
+    // 以及 4x fwidth 超采样双倍内联：改由 6x142 Rgba32Float 贴图 textureLoad 读取，
+    // 彻底避免 Windows ANGLE/D3D11 (FXC) 编译单份着色器耗时 38–78 秒。
+    let helper = r#"@group(0) @binding(1) var pr_tex: texture_2d<f32>;
+fn load_prim(i: i32) -> Prim {
+    return Prim(
+        textureLoad(pr_tex, vec2i(0, i), 0),
+        textureLoad(pr_tex, vec2i(1, i), 0),
+        textureLoad(pr_tex, vec2i(2, i), 0),
+        textureLoad(pr_tex, vec2i(3, i), 0),
+        textureLoad(pr_tex, vec2i(4, i), 0),
+        textureLoad(pr_tex, vec2i(5, i), 0),
+    );
+}
+fn load_paint(i: i32) -> Paint {
+    let row = 128 + i;
+    return Paint(
+        textureLoad(pr_tex, vec2i(0, row), 0),
+        textureLoad(pr_tex, vec2i(1, row), 0),
+        textureLoad(pr_tex, vec2i(2, row), 0),
+    );
+}"#;
+    let mut s = raw
+        .replace("@group(0) @binding(1) var<uniform> pr: array<Prim, 128>;", helper)
+        .replace("pr[i]", "load_prim(i)")
+        .replace("pr[win]", "load_prim(win)")
+        .replace("pr[belly_limb_i]", "load_prim(belly_limb_i)")
+        .replace("pr[0]", "load_prim(0)")
+        .replace("u.paint[part + 7]", "load_paint(part + 7)")
+        .replace("u.paint[part]", "load_paint(part)")
+        .replace("u.paint[0]", "load_paint(0)");
+    if extras {
+        s = s.replace(
+            "let hit = eval_drape(u.drapes[di], p, aa);",
+            "var dr = u.drapes[0]; if di > 0 { dr = u.drapes[1]; } let hit = eval_drape(dr, p, aa);",
+        );
+    }
+    let marker = "@fragment fn fs(";
+    if let Some(pos) = s.rfind(marker) {
+        s.truncate(pos);
+        if extras {
+            s.push_str("@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {\n    return shade(pos.xy, eval_drapes(pos.xy));\n}\n");
+        } else {
+            s.push_str("@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {\n    return shade(pos.xy);\n}\n");
+        }
+    }
+    s
+}
+
+#[cfg(target_arch = "wasm32")]
+fn create_web_rig_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    extras: bool,
+) -> wgpu::RenderPipeline {
+    let label = if extras { "cat extras" } else { "cat" };
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(web_rig_wgsl(extras).into()),
+    });
+    let constants = [("CULL", 1.0)];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: Default::default(),
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_rig_needs_extras(f: &RigFrame) -> bool {
+    let u = &f.uniforms;
+    let has_special_prim = f.prims.iter().any(|p| p.info[0] == 10.0 && p.info[3] > 2.5);
+    u.p1[0] >= 9.5
+        || has_special_prim
+        || u.hood.color[3] > 0.0
+        || u.coat[0].color[3] > 0.0
+        || u.coat[1].color[3] > 0.0
+        || u.drapes[0].top[3] > 0.0
+        || u.drapes[1].top[3] > 0.0
+}
+
 #[cfg(target_arch = "wasm32")]
 pub struct WebRigRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
     rig: wgpu::RenderPipeline,
+    rig_layout: wgpu::PipelineLayout,
+    rig_extras: RefCell<Option<wgpu::RenderPipeline>>,
     rig_uniforms: wgpu::Buffer,
-    rig_prims: wgpu::Buffer,
+    rig_data_tex: wgpu::Texture,
     rig_group: wgpu::BindGroup,
     counts: Cell<Counts>,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl WebRigRenderer {
+    const DATA_TEX_W: u32 = 6;
+    const DATA_TEX_H: u32 = (MAX_PRIMS as u32) + 14;
+
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cat"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("cat.wgsl").into()),
+        let rig_bgl = create_web_rig_bind_group_layout(device);
+        let rig_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("web cat layout"),
+            bind_group_layouts: &[Some(&rig_bgl)],
+            immediate_size: 0,
         });
-        let constants = [("CULL", 1.0)];
-        let rig = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cat"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: Default::default(),
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
+        let rig = create_web_rig_pipeline(device, &rig_layout, format, false);
+        let rig_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cat uniforms"),
+            size: size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
-        let buffer = |label, size| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let rig_uniforms = buffer("cat uniforms", size_of::<Uniforms>() as u64);
-        let rig_prims = buffer("cat bones", (size_of::<Prim>() * MAX_PRIMS) as u64);
+        let rig_data_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cat bones tex"),
+            size: wgpu::Extent3d { width: Self::DATA_TEX_W, height: Self::DATA_TEX_H, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let rig_data_view = rig_data_tex.create_view(&Default::default());
         let rig_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &rig.get_bind_group_layout(0),
+            layout: &rig_bgl,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: rig_uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: rig_prims.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&rig_data_view) },
             ],
         });
         Self {
             device: device.clone(),
             queue: queue.clone(),
+            format,
             rig,
+            rig_layout,
+            rig_extras: RefCell::new(None),
             rig_uniforms,
-            rig_prims,
+            rig_data_tex,
             rig_group,
             counts: Cell::default(),
         }
+    }
+
+    pub fn extras_pipeline_created(&self) -> bool {
+        self.rig_extras.borrow().is_some()
+    }
+
+    pub fn compile_extras(&self) -> bool {
+        self.ensure_extras_ready()
+    }
+
+    pub fn ensure_extras_ready(&self) -> bool {
+        let mut slot = self.rig_extras.borrow_mut();
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(create_web_rig_pipeline(&self.device, &self.rig_layout, self.format, true));
+        true
+    }
+
+    pub fn precompile_extras_only(device: &wgpu::Device, format: wgpu::TextureFormat) {
+        let rig_bgl = create_web_rig_bind_group_layout(device);
+        let rig_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("web cat layout"),
+            bind_group_layouts: &[Some(&rig_bgl)],
+            immediate_size: 0,
+        });
+        let _pipeline = create_web_rig_pipeline(device, &rig_layout, format, true);
     }
 
     pub fn counts(&self) -> Counts {
@@ -646,11 +802,24 @@ impl WebRigRenderer {
     }
 
     pub fn draw_clipped(&self, frame: &RigFrame, target: &wgpu::TextureView, view: View, clip_top: u32) {
-        self.draw_inner(frame, target, view, true, clip_top);
+        let size = target.texture().size();
+        self.draw_clipped_rect(frame, target, view, true, [0, clip_top, size.width, size.height]);
     }
 
     pub fn draw_over(&self, frame: &RigFrame, target: &wgpu::TextureView, view: View) {
-        self.draw_inner(frame, target, view, false, 0);
+        let size = target.texture().size();
+        self.draw_clipped_rect(frame, target, view, false, [0, 0, size.width, size.height]);
+    }
+
+    pub fn draw_clipped_rect(
+        &self,
+        frame: &RigFrame,
+        target: &wgpu::TextureView,
+        view: View,
+        clear: bool,
+        clip_rect: [u32; 4],
+    ) {
+        self.draw_inner(frame, target, view, clear, clip_rect);
     }
 
     pub fn clear(&self, target: &wgpu::TextureView) {
@@ -672,7 +841,7 @@ impl WebRigRenderer {
         self.queue.submit([encoder.finish()]);
     }
 
-    fn draw_inner(&self, f: &RigFrame, target: &wgpu::TextureView, v: View, clear: bool, clip_top: u32) {
+    fn draw_inner(&self, f: &RigFrame, target: &wgpu::TextureView, v: View, clear: bool, clip_rect: [u32; 4]) {
         let [ox, oy] = v.origin;
         let mut u = f.uniforms;
         let prims: Vec<Prim> = f.prims[..f.prims.len().min(MAX_PRIMS)]
@@ -693,16 +862,84 @@ impl WebRigRenderer {
         u.view = [v.scale, v.height as f32, prims.len() as f32, u.view[3]];
         u.head_c[0] -= ox;
         u.head_c[1] -= oy;
-        self.queue.write_buffer(&self.rig_uniforms, 0, bytemuck::bytes_of(&u));
-        self.queue.write_buffer(&self.rig_prims, 0, bytemuck::cast_slice(&prims));
-
-        let size = target.texture().size();
-        let mut area = clip::bounds(f, v, size);
-        if clip_top > area[1] {
-            let cut = (clip_top - area[1]).min(area[3]);
-            area[1] += cut;
-            area[3] -= cut;
+        let mut active_drapes = 0usize;
+        let mut compacted = [cat_core::quadruped::Drape::default(); 2];
+        for d in &u.drapes {
+            if d.top[3] > 0.0 && active_drapes < 2 {
+                let mut d = *d;
+                d.top[0] -= ox;
+                d.top[1] -= oy;
+                d.bot[0] -= ox;
+                d.bot[1] -= oy;
+                for i in 0..4 {
+                    d.sh[i] -= v.origin[i % 2];
+                }
+                compacted[active_drapes] = d;
+                active_drapes += 1;
+            }
         }
+        let has_leaf = prims.iter().any(|p| p.info[0] == 10.0 && p.info[3] > 2.5 && p.info[3] < 4.5);
+        u.drapes = compacted;
+        u.hood.extra[1] = active_drapes as f32;
+        u.hood.extra[2] = 4.0;
+        u.hood.extra[3] = if has_leaf { 1.0 } else { 0.0 };
+        self.queue.write_buffer(&self.rig_uniforms, 0, bytemuck::bytes_of(&u));
+
+        if !prims.is_empty() {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.rig_data_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice(&prims),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(Self::DATA_TEX_W * 16),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d { width: Self::DATA_TEX_W, height: prims.len() as u32, depth_or_array_layers: 1 },
+            );
+        }
+        let mut paint_rows = [[0.0f32; 24]; 14];
+        for (dst, p) in paint_rows.iter_mut().zip(u.paint.iter()) {
+            dst[0..4].copy_from_slice(&p.color);
+            dst[4..8].copy_from_slice(&p.stripe);
+            dst[8..12].copy_from_slice(&p.range);
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.rig_data_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: 128, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&paint_rows),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(Self::DATA_TEX_W * 16),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d { width: Self::DATA_TEX_W, height: 14, depth_or_array_layers: 1 },
+        );
+
+        let needs_extras = web_rig_needs_extras(f);
+        let size = target.texture().size();
+        let raw = clip::bounds(f, v, size);
+        let clip_l = clip_rect[0].min(size.width);
+        let clip_t = clip_rect[1].min(size.height);
+        let clip_r = clip_rect[2].min(size.width).max(clip_l);
+        let clip_b = clip_rect[3].min(size.height).max(clip_t);
+        let x0 = raw[0].max(clip_l);
+        let y0 = raw[1].max(clip_t);
+        let x1 = (raw[0].saturating_add(raw[2])).min(clip_r);
+        let y1 = (raw[1].saturating_add(raw[3])).min(clip_b);
+        let area = [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)];
+
+        let extras_guard = self.rig_extras.borrow();
+        let pipeline = if needs_extras { extras_guard.as_ref().unwrap_or(&self.rig) } else { &self.rig };
+
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
@@ -715,7 +952,7 @@ impl WebRigRenderer {
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.rig);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.rig_group, &[]);
             let [x, y, w, h] = area;
             if w > 0 && h > 0 {

@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "category": "other",
+  "footprint": "web",
+  "id": "crocodile",
+  "name": "鳄鱼",
+  "word": "SNAP!",
+  "accent": "487A62",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1.10, "head": 0.90, "body_length": 1.32, "leg_length": 0.46, "head_width": 1.04 },
+  "coat": { "pattern": "belly", "fur": "42725B", "fur2": "DDE6CC" },
+  "eyes": { "color": "F2E39C", "pupil": "1A2921", "pupil_size": 0.72, "size": 1.02 },
+  "ears": { "shape": "none", "size": 1 },
+  "muzzle": { "base_radius": 9.8, "length": 32.5, "tip_radius": 6.6, "drop": 7.2, "blend": 3.0, "color": "538A6F" },
+  "tail": { "shape": "thick", "length": 0.88, "base_radius": 10.4, "tip_radius": 3.4 },
+  "outline": { "color": "FAFAF7", "width": 1 },
+  "extras": [
+    {
+      "on": "head",
+      "from": [31.5, -5.8, -7.2],
+      "to": [31.5, 5.8, -7.2],
+      "radii": [6.5, 6.5],
+      "blend": 4.2,
+      "as_muzzle": true
+    },
+    {
+      "on": "head",
+      "from": [32.8, 4.4, -1.6],
+      "to": [34.0, 4.4, -1.0],
+      "radii": [1.45, 1.2],
+      "blend": 0.6,
+      "mirror": true,
+      "color": "244335"
+    },
+    {
+      "on": "head",
+      "from": [30.2, 9.2, -10.0],
+      "to": [29.9, 9.4, -13.0],
+      "radii": [1.5, 0.95],
+      "mirror": true,
+      "color": "FFFFFF",
+      "trim": true
+    },
+    {
+      "on": "body",
+      "from": [11.0, 0.0, -1.5],
+      "to": [10.4, 0.0, 2.5],
+      "radii": [2.4, 1.5],
+      "blend": 0.6,
+      "color": "2A4E3E"
+    },
+    {
+      "on": "body",
+      "from": [0.0, 0.0, -1.4],
+      "to": [-0.6, 0.0, 3.0],
+      "radii": [2.6, 1.6],
+      "blend": 0.6,
+      "color": "2A4E3E"
+    },
+    {
+      "on": "body",
+      "from": [-11.0, 0.0, -1.5],
+      "to": [-11.6, 0.0, 2.6],
+      "radii": [2.4, 1.5],
+      "blend": 0.6,
+      "color": "2A4E3E"
+    },
+    {
+      "on": "tail",
+      "from": [6.5, 0.0, 7.6],
+      "to": [7.5, 0.0, 10.8],
+      "radii": [2.2, 1.4],
+      "blend": 0.6,
+      "color": "2A4E3E"
+    }
+  ]
+}

@@ -52,7 +52,7 @@ pub struct Canvas {
     bold: FontSet,
     gpu: cat_render::Offscreen,
     stage: Pixmap,
-    zoom_stage: Option<Pixmap>,
+    expanded_stage: Option<Pixmap>,
     /// 复用单张动作卡片画面区缓冲，避免播放时按整窗大小拷贝或新建裁剪遮罩。
     move_buf: Option<Pixmap>,
     icons: HashMap<(String, bool, String), (Vec<(String, u32)>, Pixmap)>,
@@ -118,7 +118,7 @@ impl Canvas {
         Ok(Self {
             frame: base.clone(),
             stage: stage(scale)?,
-            zoom_stage: None,
+            expanded_stage: None,
             move_buf: None,
             base,
             scale,
@@ -174,7 +174,7 @@ impl Canvas {
         let base = Pixmap::new((960. * scale).round() as u32, (640. * scale).round() as u32);
         let (Some(base), Ok(stage)) = (base, stage(scale)) else { return false };
         self.stage = stage;
-        self.zoom_stage = None;
+        self.expanded_stage = None;
         self.move_buf = None;
         self.move_thumbs.clear();
         self.garments.clear();
@@ -607,16 +607,22 @@ impl Canvas {
     ) -> Patches<'_> {
         let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
         let zoomed = preview.zoomed();
-        let rect = if zoomed { preview::ZOOM_STAGE_RECT } else { STAGE };
+        let mut rect = if zoomed { preview::ZOOM_STAGE_RECT } else { STAGE };
+        // 转身时把角度胶囊并入同一块脏区，角色裁剪仍使用原舞台。
+        if preview.orbiting() {
+            rect[1] -= 40.;
+            rect[3] += 40.;
+        }
+        let expanded = zoomed || preview.orbiting();
         let [x, y] = [rect[0], rect[1]].map(|v| (v * self.scale).round() as i32);
 
-        if zoomed {
+        if expanded {
             let [w, h] = [rect[2], rect[3]].map(|v| (v * self.scale).ceil() as u32 + 1);
-            let reuse = self.zoom_stage.as_ref().is_some_and(|b| b.width() == w && b.height() == h);
+            let reuse = self.expanded_stage.as_ref().is_some_and(|b| b.width() == w && b.height() == h);
             if !reuse {
-                self.zoom_stage = Pixmap::new(w, h);
+                self.expanded_stage = Pixmap::new(w, h);
             }
-            if let Some(buf) = self.zoom_stage.as_mut() {
+            if let Some(buf) = self.expanded_stage.as_mut() {
                 copy_background(buf, &self.base, x, y);
                 preview.draw_live_into(buf, x, y, self.scale, &self.gpu, wardrobe, &self.bold);
             }
@@ -635,27 +641,17 @@ impl Canvas {
             })
         };
 
+        let buf = if expanded { self.expanded_stage.as_ref().unwrap_or(&self.stage) } else { &self.stage };
         if full {
             self.frame.data_mut().copy_from_slice(self.base.data());
-            if zoomed {
-                if let Some(buf) = self.zoom_stage.as_ref() {
-                    self.frame.draw_pixmap(x, y, buf.as_ref(), &copy, Transform::identity(), None);
-                }
-            } else {
-                self.frame.draw_pixmap(x, y, self.stage.as_ref(), &copy, Transform::identity(), None);
-                if let (Some((cx, cy)), Some(buf)) = (card_pos, self.move_buf.as_ref()) {
-                    self.frame.draw_pixmap(cx, cy, buf.as_ref(), &copy, Transform::identity(), None);
-                }
+            self.frame.draw_pixmap(x, y, buf.as_ref(), &copy, Transform::identity(), None);
+            if let (Some((cx, cy)), Some(card)) = (card_pos, self.move_buf.as_ref()) {
+                self.frame.draw_pixmap(cx, cy, card.as_ref(), &copy, Transform::identity(), None);
             }
             return Patches { main: (0, 0, &self.frame), extra: None };
         }
-        if zoomed {
-            if let Some(buf) = self.zoom_stage.as_ref() {
-                return Patches { main: (x, y, buf), extra: None };
-            }
-        }
         let extra = card_pos.and_then(|(cx, cy)| self.move_buf.as_ref().map(|buf| (cx, cy, buf)));
-        Patches { main: (x, y, &self.stage), extra }
+        Patches { main: (x, y, buf), extra }
     }
 }
 /// 预览背景只做整数平移，不需要插值或混色。边缘裁剪仍交给原来的绘制路径。

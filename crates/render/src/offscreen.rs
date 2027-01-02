@@ -105,8 +105,42 @@ impl Offscreen {
         }
     }
 
+    /// 按自定义视图和尺寸离屏绘制一张图片（透明背景、非预乘 RGBA），供缩略图图集等离线工具复用。
+    pub fn render_view(
+        &self,
+        drawing: &Drawing,
+        skin: &Skin,
+        width: u32,
+        height: u32,
+        view: View,
+    ) -> Result<RgbaImage, String> {
+        let image = self.read_view(drawing, skin, width, height, view, &Layers::default());
+        if let Err(e) = &image {
+            self.fault.set(e);
+        }
+        match self.fault() {
+            Some(e) => Err(e),
+            None => image,
+        }
+    }
+
     fn read(&self, drawing: &Drawing, skin: &Skin, scale: f32, layers: &Layers) -> Result<RgbaImage, String> {
         let [w, h] = [CANVAS.0, CANVAS.1].map(|x| (x * scale).round().max(1.0) as u32);
+        let view = View { scale, origin: [0.0; 2], height: h };
+        self.read_view(drawing, skin, w, h, view, layers)
+    }
+
+    fn read_view(
+        &self,
+        drawing: &Drawing,
+        skin: &Skin,
+        w: u32,
+        h: u32,
+        view: View,
+        layers: &Layers,
+    ) -> Result<RgbaImage, String> {
+        let w = w.max(1);
+        let h = h.max(1);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -118,7 +152,6 @@ impl Offscreen {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let view = View { scale, origin: [0.0; 2], height: h };
         self.renderer.draw_with(drawing, skin, &texture.create_view(&Default::default()), view, layers);
 
         let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);

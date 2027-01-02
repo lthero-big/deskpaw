@@ -69,6 +69,14 @@ jobs:
           assert sum(len(i.get('icon', '')) == 3264 for i in items) == 4
           PYTHON
           test -s "$work/site/deskpaw-content-1.0.0.paw"
+      - name: Package repository content/ with a temporary key
+        run: |
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          openssl genpkey -algorithm ed25519 -out "$work/key.pem"
+          scripts/package-content.sh ./content 1.0.0 0.1.0 "$work/key.pem" "$work/site"
+          test -s "$work/site/content.manifest"
+          test -s "$work/site/deskpaw-content-1.0.0.paw"
       - run: cargo test --workspace --locked
         env:
           STUDIO_SHOTS: ${{ github.workspace }}/studio
@@ -102,8 +110,8 @@ jobs:
           if ($vi.FileDescription -ne $expectedDesc) { throw "Unexpected FileDescription: $($vi.FileDescription)" }
           if ($vi.OriginalFilename -ne 'deskpaw.exe') { throw "Unexpected OriginalFilename: $($vi.OriginalFilename)" }
           if ($vi.InternalName -ne 'deskpaw') { throw "Unexpected InternalName: $($vi.InternalName)" }
-          if ($vi.ProductVersion -ne '1.0.0') { throw "Unexpected ProductVersion: $($vi.ProductVersion)" }
-          if ($vi.FileVersion -ne '1.0.0.0') { throw "Unexpected FileVersion: $($vi.FileVersion)" }
+          if ($vi.ProductVersion -ne '1.0.1') { throw "Unexpected ProductVersion: $($vi.ProductVersion)" }
+          if ($vi.FileVersion -ne '1.0.1.0') { throw "Unexpected FileVersion: $($vi.FileVersion)" }
           Add-Type -AssemblyName System.Drawing
           $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
           if ($null -eq $icon -or $icon.Width -le 0 -or $icon.Height -le 0) { throw "Failed to extract exe icon" }
@@ -388,6 +396,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: site/package-lock.json
+      # 构建期用 cat-render 离屏生成体验区缩略图图集并压缩为 WebP
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers ffmpeg
       - name: Install wasm32 target and wasm-bindgen CLI
         shell: bash
         run: |
@@ -402,9 +412,46 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: site/wasm
+          workspaces: |
+            . -> target
+            site/wasm -> site/wasm/target
       - run: npm --prefix site ci
       - run: npm --prefix site run build
       - run: npm --prefix site run typecheck
       - name: Verify built assets
-        run: test -s site/dist/index.html && test -s site/dist/main.js && test -s site/dist/style.css && test -s site/dist/pkg/deskpaw_web_bg.wasm
+        run: |
+          test -s site/dist/index.html
+          test -s site/dist/main.js
+          test -s site/dist/render-worker.js
+          test -s site/dist/style.css
+          test -s site/dist/pkg/deskpaw_web_bg.wasm
+          test -s site/dist/thumbs/manifest.json
+          test -s site/dist/og-card.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site-dist
+          path: site/dist
+          retention-days: 1
+
+  site-bench-windows:
+    needs: site
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: site-dist
+          path: site/dist
+      - name: Benchmark landing page on Windows D3D11 (3 cold runs)
+        run: node site/scripts/bench-site.mjs --runs 3 --dist site/dist --gate --out site-bench-windows.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: site-bench-windows
+          path: site-bench-windows.json
+          if-no-files-found: ignore
+          retention-days: 7

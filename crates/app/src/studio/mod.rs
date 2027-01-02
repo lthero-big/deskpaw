@@ -540,13 +540,16 @@ impl Studio {
         })
     }
     /// 当前是否处于活跃预览互动中（用于按需驱动刷新，无互动时不提高刷新率）。
-    #[cfg(test)]
     pub fn is_interacting(&self) -> bool {
         self.preview.is_interacting()
     }
     /// 窗口刷新间隔：无互动时保持原 33ms（30Hz），绝不提高无互动刷新率。
     pub fn frame_interval(&self) -> std::time::Duration {
-        std::time::Duration::from_millis(33)
+        if self.is_interacting() {
+            std::time::Duration::from_secs_f64(1.0 / 60.0)
+        } else {
+            std::time::Duration::from_millis(33)
+        }
     }
     /// 放大预览弹层是否已打开。
     #[cfg(test)]
@@ -3302,6 +3305,7 @@ mod tests {
         let (r, _) = *ui.canvas.hits.iter().find(|(_, a)| *a == Wear(Slot::Head, Some(hat))).unwrap();
         ui.input(r.x + 54, r.y + 64, false);
         assert!(ui.preview.has_hover_outfit());
+        assert!(ui.frame_interval().as_millis() < 17);
         assert!(ui.jump_to(PAGE_WARDROBE).is_none());
         ui.frame(0.7);
         assert!(ui.hovered_wardrobe.is_none() && !ui.preview.has_hover_outfit());
@@ -3472,6 +3476,36 @@ mod tests {
         }
         assert_eq!(ui.take_edit(), None);
         assert!(!ui.preview_zoomed());
+    }
+
+    #[test]
+    fn orbit_updates_angle_and_stage_without_repainting_settings() {
+        let _alone = alone();
+        let Some(mut ui) = studio(150, "marmalade") else { return };
+        let fast = std::time::Duration::from_secs_f64(1. / 60.);
+        for zoom in [false, true] {
+            ui.preview.set_zoomed(zoom);
+            ui.frame(1.);
+            if zoom {
+                assert_eq!(ui.frame_interval(), fast);
+            }
+            ui.input(120, 320, true);
+            ui.input(136, 320, false);
+            ui.frame(1.02);
+            assert_eq!(ui.frame_interval(), fast);
+            let mut last = None;
+            for x in [160, 190, 220] {
+                ui.input(x, 320, false);
+                let (_, y, buf) = ui.frame(1. + x as f32 / 1000.);
+                assert_eq!(y, if zoom { 132 } else { 153 });
+                assert!(buf.width() * buf.height() <= if zoom { 1249 * 667 } else { 433 * 508 });
+                let label = &buf.data()[..buf.width() as usize * 58 * 4];
+                assert_ne!(last.as_deref(), Some(label));
+                last = Some(label.to_vec());
+            }
+            ui.release();
+            assert_eq!(ui.frame(1.25).2.width(), 1440);
+        }
     }
 
     #[test]

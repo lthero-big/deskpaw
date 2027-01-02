@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "category": "dog",
+  "footprint": "dog",
+  "id": "cabbage-dog",
+  "name": "白菜狗",
+  "word": "WOOF!",
+  "voice": "dog-small",
+  "accent": "6EC44A",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1.14, "head": 1.04, "body_length": 0.96, "leg_length": 0.78, "head_width": 1.06 },
+  "coat": { "pattern": "solid", "fur": "FBF6EB", "fur2": "F7FBF0" },
+  "eyes": { "color": "2A1B12", "pupil": "180F09", "pupil_size": 0.88, "size": 0.98 },
+  "ears": { "shape": "floppy", "size": 0.86, "inner": "F3DEC6" },
+  "muzzle": { "base_radius": 9.4, "length": 13.8, "tip_radius": 6.6, "drop": 6.2, "blend": 5.0 },
+  "nose": { "reach": 1.12, "drop": 0.24, "width": 0.135, "height": 0.095, "color": "3A2820", "smile": true },
+  "tail": { "shape": "puff", "size": 0.72, "white": false },
+  "outline": { "color": "FAFAF7", "width": 1 },
+  "extras": [
+    {
+      "on": "body",
+      "from": [7.5, 12.6, -22.0],
+      "to": [11.5, 18.6, 3.2],
+      "radii": [8.2, 13.4],
+      "blend": 0.4,
+      "mirror": true,
+      "color": "6EC84B",
+      "style": "leaf",
+      "t": [0.05, 1.0]
+    },
+    {
+      "on": "body",
+      "from": [-2.0, 14.0, -22.5],
+      "to": [-3.5, 17.0, 2.2],
+      "radii": [8.6, 13.8],
+      "blend": 0.4,
+      "mirror": true,
+      "color": "5CB83D",
+      "style": "leaf",
+      "t": [0.06, 1.0]
+    },
+    {
+      "on": "body",
+      "from": [-11.5, 9.2, -20.0],
+      "to": [-14.2, 12.6, 3.5],
+      "radii": [8.2, 12.8],
+      "blend": 0.4,
+      "mirror": true,
+      "color": "6BC449",
+      "style": "leaf",
+      "t": [0.08, 1.0]
+    },
+    {
+      "on": "body",
+      "from": [-12.2, 0.0, -16.8],
+      "to": [-9.2, 0.0, 8.2],
+      "radii": [9.8, 14.0],
+      "blend": 0.4,
+      "color": "78CE54",
+      "style": "leaf",
+      "t": [0.10, 1.0]
+    }
+  ]
+}

@@ -438,3 +438,59 @@ fn claws_and_character_defaults_at_native_size() {
         }
     }
 }
+
+#[test]
+fn content_pack_five_characters_footprints_match_paws() {
+    use cat_core::{load_dir, Act, Drawing, Puppet, State, ORIGIN};
+    let lib = FootprintLibrary::builtin();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/characters");
+    let (chars, bad) = load_dir(&dir).unwrap();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(chars.len(), 5);
+    let expected = [
+        ("beaver", "web"),
+        ("shark", "dot"),
+        ("crocodile", "web"),
+        ("panda", "bear"),
+        ("cabbage-dog", "dog"),
+    ];
+    for (id, want_shape) in expected {
+        let c = chars.iter().find(|c| c.id == id).unwrap();
+        let mut puppet = Puppet::new(c);
+        for style in [Track::Snow, Track::Wet, Track::Mud] {
+            let mut settings = Settings::default();
+            settings.track = style.clone();
+            for act in [Act::Walk, Act::Run] {
+                let mut steps = Steps::default();
+                let mut hits = 0usize;
+                let scale = f64::from(c.anchor.scale);
+                for f in 0..81 {
+                    let mut state = State::still(act, 0., -0.65, 1.);
+                    state.phase = f as f32 / 40.;
+                    puppet.snap(&state);
+                    let stride = if act == Act::Run { 8. } else { 4. };
+                    let at = [-800. + f as f64 * stride, -400. + f as f64 * stride * 0.5];
+                    steps.sample(&settings, lib, &puppet, &state, at, scale, |s| {
+                        hits += 1;
+                        assert_eq!(s.shape_id, want_shape, "{id} 脚印形状不符");
+                        assert_eq!(s.surface.id, style.as_str());
+                        let Drawing::Rig(r) = puppet.draw(&state) else { panic!() };
+                        assert!(
+                            r.prims.iter().filter(|p| p.info[0] == 7.).any(|p| {
+                                let x = (p.a[0] + p.b[0]) * 0.5 - ORIGIN.0;
+                                let y = (p.a[1] + p.b[1]) * 0.5 - ORIGIN.1;
+                                let z = (p.a[2] + p.b[2]) * 0.5;
+                                let ground = (y * 0.42 - z * 0.9075) / (0.42 * 0.42 + 0.9075 * 0.9075) * 0.42;
+                                (at[0] + x as f64 * scale - s.at[0] as f64).abs() < 0.51
+                                    && (at[1] - ground as f64 * scale - s.at[1] as f64).abs() < 0.51
+                                    && y * 0.9075 + z * 0.42 < 6.7
+                            }),
+                            "{id} {act:?} #{f}"
+                        );
+                    });
+                }
+                assert!(hits >= 4, "{id} {act:?} {style:?} 脚印过少：{hits}");
+            }
+        }
+    }
+}

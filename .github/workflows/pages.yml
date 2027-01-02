@@ -1,0 +1,64 @@
+# 官网 GitHub Pages 发布流程
+# 仅支持手动触发（workflow_dispatch），不会随 push 或 PR 自动运行，也不会自动替仓库开启 Pages。
+# 首个正式版准备就绪、经用户确认后再由仓库管理员在 Settings -> Pages 开启 GitHub Actions 来源并手动触发此流程。
+name: Deploy Website (Manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers ffmpeg
+      - name: Install wasm32 target and wasm-bindgen CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          ver=$(awk '/^name = "wasm-bindgen"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' site/wasm/Cargo.lock)
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${ver}/wasm-bindgen-${ver}-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /tmp
+          mv "/tmp/wasm-bindgen-${ver}-x86_64-unknown-linux-musl/wasm-bindgen" "$HOME/.local/bin/wasm-bindgen"
+          chmod +x "$HOME/.local/bin/wasm-bindgen"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: site/wasm
+      - run: npm --prefix site ci
+      - run: npm --prefix site run build
+      - run: npm --prefix site run typecheck
+      - name: Configure Pages (without auto-enabling)
+        uses: actions/configure-pages@v5
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

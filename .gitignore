@@ -1,5 +1,7 @@
 /target
 *.log
+__pycache__/
+*.pyc
 /site/node_modules
 /site/dist
 /site/src/pkg

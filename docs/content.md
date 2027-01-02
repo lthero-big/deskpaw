@@ -224,6 +224,8 @@ scripts/package-content.sh ./input 1.0.0 0.1.0 "$work/test.pem" ./site
 
 脚本不发布。不要提交私钥。正式打包和发布由负责人在用户确认后执行。使用固定的 GitHub 预发布标签 `content-v1`，先传 `deskpaw-content-1.0.0.paw`，最后更新 `content.manifest`。不要设为最新版，软件更新仍走 `latest/download`。
 
+仓库根目录的 `content/` 为待发布扩展内容源目录（目前含 `content/characters/` 下的海狸、鲨鱼、鳄鱼、熊猫与白菜狗，目录内不得放 `README` 等非内容文件）。发布该内容包时，清单的最低软件版本（`minimum`）必须是已包含白菜狗菜叶坐姿直立收拢改动与 `voice` 叫声字段（`RHEA-1069`）的程序版本。
+
 ## 校验、音频限制与恢复
 
 - 与[软件更新](update.md)共用 Ed25519 签名格式、匿名 GET、超时、文件锁和原子写入。签名 JSON 中 `app` 固定为 `deskpaw-content`，其余字段为 `version`、`minimum`、`file`、`size`、`sha256`。清单最多 16 KiB。只有清单 404 视为「暂无新内容」，不算失败。最低版本不满足时返回 `RequiresSoftware`，提示「先更新软件才能用新内容」。

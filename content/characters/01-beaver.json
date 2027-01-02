@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "category": "other",
+  "footprint": "web",
+  "id": "beaver",
+  "name": "海狸",
+  "word": "GNAW!",
+  "accent": "C47A3C",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1.24, "head": 1.04, "body_length": 0.96, "leg_length": 0.68, "head_width": 1.12 },
+  "coat": { "pattern": "belly", "fur": "7F4C2B", "fur2": "E8CEAE", "socks": "583520" },
+  "eyes": { "color": "24160F", "pupil": "140B07", "pupil_size": 0.88, "size": 0.92 },
+  "ears": { "shape": "round", "size": 0.66, "inner": "58351E" },
+  "muzzle": { "base_radius": 10.4, "length": 13.5, "tip_radius": 8.0, "drop": 6.0, "blend": 5.2, "color": "E8CEAE", "jowls": 0.42 },
+  "nose": { "reach": 1.12, "drop": 0.20, "width": 0.14, "height": 0.10, "color": "2B1A12" },
+  "tail": { "shape": "paddle", "length": 1.02, "width": 1.08, "thickness": 0.95, "color": "57463D" },
+  "outline": { "color": "FAFAF7", "width": 1 },
+  "extras": [
+    {
+      "on": "head",
+      "from": [19.4, -3.2, -6.3],
+      "to": [19.4, 3.2, -6.3],
+      "radii": [1.05, 1.05],
+      "color": "3B2012"
+    },
+    {
+      "on": "head",
+      "from": [20.0, 1.48, -6.5],
+      "to": [19.8, 1.48, -11.4],
+      "radii": [1.45, 1.40],
+      "mirror": true,
+      "color": "FFFFFF",
+      "trim": true
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "characters": [
+    "marmalade",
+    "bunny",
+    "fox",
+    "shiba",
+    "duck",
+    "corgi"
+  ],
+  "outfits": [
+    "beret",
+    "wizard-hat",
+    "heart-glasses",
+    "eyepatch",
+    "headphones",
+    "scarf",
+    "striped-shirt",
+    "overalls",
+    "wizard-cloak",
+    "rain-boots",
+    "sneakers"
+  ],
+  "sets": [
+    "wizard"
+  ]
+}

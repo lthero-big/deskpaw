@@ -636,14 +636,39 @@ impl Rig<'_> {
             let (origin, ax_f, ax_l, ax_u, rad_scale, default_up) = match ex.on {
                 Attach::Head => (pose.head, self.f * self.hs, self.l * self.hs, self.u * self.hs, self.hs, self.u),
                 Attach::Neck => (neck_origin, neck_front, left, neck_up, spec.chub, neck_up),
-                Attach::Body => (
-                    body_origin,
-                    body_front * body_span,
-                    left * spec.chub,
-                    body_up * spec.chub,
-                    spec.chub,
-                    body_up,
-                ),
+                Attach::Body => {
+                    let sit_k = if ex.style == ExtraStyle::Leaf {
+                        let roll_mag = pose.roll_x.hypot(pose.roll_y);
+                        let unrolled = (1.0 - smooth(roll_mag / 0.50)) * (1.0 - smooth(pose.tuck / 0.50));
+                        smooth((body_front.z - 0.30) / 0.55) * unrolled
+                    } else {
+                        0.0
+                    };
+                    if sit_k > 0.0 {
+                        let leaf_up = V3::mix(body_up, v3(0.0, 0.0, 1.0), 0.92 * sit_k).unit();
+                        let leaf_front = V3::cross(left, leaf_up).unit();
+                        let leaf_span = body_span + (1.0 - body_span) * 0.55 * sit_k;
+                        let leaf_origin = V3::mix(pose.hip, pose.chest, 0.5)
+                            + leaf_up * ((hip_r + chest_r) * 0.5 - 2.5 * sit_k);
+                        (
+                            leaf_origin,
+                            leaf_front * leaf_span,
+                            left * spec.chub,
+                            leaf_up * spec.chub,
+                            spec.chub,
+                            leaf_up,
+                        )
+                    } else {
+                        (
+                            body_origin,
+                            body_front * body_span,
+                            left * spec.chub,
+                            body_up * spec.chub,
+                            spec.chub,
+                            body_up,
+                        )
+                    }
+                }
                 Attach::Tail => {
                     let Some((tail_root, tail_dir, tail_lat, tail_up)) = tail_anchor else {
                         continue;

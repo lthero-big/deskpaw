@@ -2886,3 +2886,93 @@ fn quadruped_glasses_do_not_protrude_in_side_and_back_views() {
         }
     }
 }
+
+/// 鳄鱼（无耳宽头）戴头戴耳机与毛绒耳包在侧面与背面时，头梁与头顶之间不应出现背景透空；
+/// 同时验证 `content/characters/` 五角色在全套服装下不触画布边界，且不改变橘猫、法斗等内置角色画面。
+#[test]
+fn crocodile_ear_accessories_sit_flush_and_pack5_stay_in_bounds() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let wdb = Wardrobe::builtin();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/characters");
+    let (pack, bad) = cat_core::load_dir(&dir).unwrap();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(pack.len(), 5);
+
+    let croc = pack.iter().find(|c| c.id == "crocodile").unwrap();
+    let bare_back = gpu.dressed(croc, &Outfit::default(), wdb, &State::still(Act::Idle, 0.6, PI / 2.0, 1.6), 2.0).unwrap().0;
+    let bare_side = gpu.dressed(croc, &Outfit::default(), wdb, &State::still(Act::Idle, 0.6, -0.05, 1.6), 2.0).unwrap().0;
+
+    for item in ["headphones", "earmuffs"] {
+        let mut worn = Outfit::default();
+        worn.set(Slot::Ears, Some(Worn::new(item)));
+        for (label, heading, bare_img) in [("背面", PI / 2.0, &bare_back), ("侧面", -0.05, &bare_side)] {
+            let st = State::still(Act::Idle, 0.6, heading, 1.6);
+            let mut p = cat_core::Puppet::new(croc);
+            p.wear(&worn, wdb);
+            p.snap(&st);
+            let Drawing::Rig(rig) = p.draw(&st) else { unreachable!() };
+            let img = gpu.dressed(croc, &worn, wdb, &st, 2.0).unwrap().0;
+            // 在头顶中线附近（head_c.x ± 6px）从上往下扫描：先遇到头梁像素，再遇到鳄鱼头顶像素，两者之间不应出现透明背景缝。
+            let cx = (rig.uniforms.head_c[0] * 2.0).round() as u32;
+            let cy = ((220.0 - rig.uniforms.head_c[1]) * 2.0).round() as u32;
+            let mut gap_cols = 0usize;
+            for x in cx.saturating_sub(6)..=(cx + 6).min(img.width() - 1) {
+                let mut saw_top = false;
+                let mut saw_transparent_after_top = false;
+                for y in cy.saturating_sub(70)..cy {
+                    let a = img.get_pixel(x, y)[3];
+                    if a > 200 {
+                        if saw_transparent_after_top {
+                            gap_cols += 1;
+                            break;
+                        }
+                        saw_top = true;
+                    } else if saw_top && a < 40 {
+                        saw_transparent_after_top = true;
+                    }
+                }
+            }
+            assert_eq!(gap_cols, 0, "鳄鱼戴 {item} {label} 头梁与头顶之间有 {gap_cols} 列透出背景");
+            // 头梁在头顶以上高出幅度收敛（不悬空高起）：相对裸身头顶最高不透明行，高出不超过 16px（2x 尺度下约 8 单位，含头梁本身厚度与白边）
+            let top_y = |im: &image::RgbaImage| -> u32 {
+                for y in 0..im.height() {
+                    if (cx.saturating_sub(8)..=(cx + 8).min(im.width() - 1)).any(|x| im.get_pixel(x, y)[3] > 200) {
+                        return y;
+                    }
+                }
+                im.height()
+            };
+            let rise = top_y(bare_img).saturating_sub(top_y(&img));
+            assert!(rise <= 16, "鳄鱼戴 {item} {label} 头梁高出头顶过多：{rise}px (2x)");
+        }
+    }
+
+    // 五角色裸身与满装均不触碰画布边界且整体连通
+    let check_bounds = |img: &RgbaImage, what: &str| {
+        let (w, h) = img.dimensions();
+        for (x, y, p) in img.enumerate_pixels() {
+            let border = x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+            assert!(!border || p[3] < 128, "{what} 超出画布 ({x},{y})");
+        }
+        assert_eq!(pieces(img), 1, "{what} 身体或部件断开");
+    };
+    let mut heavy = Outfit::default();
+    for slot in Slot::ALL {
+        let g = wdb.in_slot(slot).max_by_key(|g| g.cost());
+        heavy.set(slot, g.map(|g| Worn::new(&g.id)));
+    }
+    heavy.sanitize(wdb);
+    for ch in &pack {
+        let skin = gpu.load(ch).unwrap();
+        for (lbl, outfit) in [("bare", Outfit::default()), ("heavy", heavy.clone())] {
+            let mut p = cat_core::Puppet::new(ch);
+            assert!(p.wear(&outfit, wdb).is_empty());
+            for act in [Act::Idle, Act::Sit, Act::Sleep, Act::Run, Act::Type] {
+                let st = State::still(act, 0.6, -0.85, 1.6);
+                p.snap(&st);
+                check_bounds(&gpu.image(&p.draw(&st), &skin, 1.0).unwrap(), &format!("{} {lbl} {act:?}", ch.id));
+            }
+        }
+    }
+}

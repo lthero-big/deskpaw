@@ -2,7 +2,7 @@
 
 use super::{
     rig::{rgb, CoatPaint, Drape, Extra, HoodPaint, Paint, Part, Rig, UP},
-    QuadrupedSpec, Rgb,
+    EarShape, QuadrupedSpec, Rgb,
 };
 use crate::{math::*, CoatMode, DrapeAnchor, Facing, Garment, Limb, Shape, Slot};
 
@@ -327,9 +327,15 @@ impl Rig<'_> {
             Slot::Ears => {
                 let s = self.hs * (1.0 + 0.09 * spec.fluff + 0.14 * spec.crown_puff);
                 let hw = 1.0 + (spec.head_width - 1.0) * 0.95;
+                // 无耳且宽头（head_width > 1）的头部胶囊顶缘比标准头低约 3.6*hs；仅对该组合微调耳饰高度，不改动任何其他角色。
+                let drop = if spec.ears.shape == EarShape::None && spec.head_width > 1.0 {
+                    self.u * (-3.0 * self.hs)
+                } else {
+                    v3(0.0, 0.0, 0.0)
+                };
                 vec![Mount {
-                    origin: pose.head,
-                    center: pose.head,
+                    origin: pose.head + drop,
+                    center: pose.head + drop,
                     axes: [self.f, self.l * hw, self.u],
                     scale: s,
                     thick: spec.head,

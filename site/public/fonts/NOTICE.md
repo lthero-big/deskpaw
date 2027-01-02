@@ -18,4 +18,4 @@
      - Heavy：基于 `adobe-fonts/source-han-sans` 官方发布 `OTF/SimplifiedChinese/SourceHanSansSC-Heavy.otf` 裁剪；因上游 SIL OFL 1.1 声明保留名称 `"Source"`，裁剪后的子集文件与字体内部 `name` / `CFF` 表均已改名为 `DeskPaw Display SC`（`DeskPawDisplaySC-Heavy`），不含保留名称。
      - Bold / Regular：Google / Adobe Noto Sans CJK SC（`NotoSansCJK-Bold.ttc` 与 `NotoSansCJK-Regular.ttc`，face index 2，无保留字体名）
    - 许可证：SIL Open Font License 1.1，详见同目录 `OFL-SourceHanSans.txt`（仓库 `crates/effects/assets/fonts/LICENSE-NOTO-CJK-OFL-1.1.txt` 亦附有 Noto CJK 许可副本）
-   - 裁剪范围：仅包含 `site/src/data.ts` 与 `site/index.html` 中实际出现的非 ASCII 字符与中文标点。
+   - 裁剪范围：仅包含 `site/src/data.ts`、`site/src/main.ts`、`site/index.html`、`site/wasm/src/lib.rs`、`site/demo-manifest.json` 与 `crates/core/` 角色/服装/动作定义中实际出现的非 ASCII 字符与中文标点。

@@ -10,18 +10,40 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%233AA8FF'/%3E%3Ccircle cx='7' cy='9.5' r='2.2' fill='%2307203D'/%3E%3Ccircle cx='12' cy='7.2' r='2.3' fill='%2307203D'/%3E%3Ccircle cx='17' cy='9.5' r='2.2' fill='%2307203D'/%3E%3Cpath fill='%2307203D' d='M12 11.2c-3.1 0-5.4 2.1-5.4 4.5 0 1.8 1.5 3.1 3.3 3.1 1 0 1.5-.3 2.1-.3s1.1.3 2.1.3c1.8 0 3.3-1.3 3.3-3.1 0-2.4-2.3-4.5-5.4-4.5z'/%3E%3C/svg%3E"
     />
     <title>DeskPaw 桌爪 — 跟着光标跑的桌面宠物</title>
+    <link rel="canonical" href="https://lthero.cat/" />
     <meta
       name="description"
-      content="DeskPaw（桌爪）是用 Rust 与 wgpu 编写的桌面宠物，打开即跟着光标奔跑、互动，首版面向 Windows 10/11。"
+      content="DeskPaw（桌爪）是轻巧可爱的桌面宠物，打开即跟着光标奔跑、换装、喂食与玩毛线球，现已发布 Windows 10/11 正式版。"
     />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://lthero.cat/" />
+    <meta property="og:site_name" content="DeskPaw（桌爪）" />
+    <meta property="og:title" content="DeskPaw 桌爪 — 跟着光标跑的桌面宠物" />
+    <meta
+      property="og:description"
+      content="DeskPaw（桌爪）是轻巧可爱的 Windows 10/11 桌面宠物，打开即跟着光标奔跑、换装、喂食与玩毛线球。"
+    />
+    <meta property="og:image" content="https://lthero.cat/og-card.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="DeskPaw 桌爪 — 跟着光标跑的桌面宠物" />
+    <meta
+      name="twitter:description"
+      content="DeskPaw（桌爪）是轻巧可爱的 Windows 10/11 桌面宠物，打开即跟着光标奔跑、换装、喂食与玩毛线球。"
+    />
+    <meta name="twitter:image" content="https://lthero.cat/og-card.png" />
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <!-- Dual-layer crisp color-block backdrop: new animal color expands cleanly as a circle from the pet's feet -->
+    <!-- Dual-layer crisp color-block backdrop: new color expands cleanly as a circle from the pet's feet -->
     <div id="color-backdrop" aria-hidden="true"></div>
     <div id="color-backdrop-wipe" aria-hidden="true"></div>
 
-    <!-- Single shared WebGL2/WebGPU canvas rendering both stage character & full-page cursor pet -->
+    <!-- Lightweight 2D FX layer right beneath the pet canvas (footprints, dried fish, yarn ball) -->
+    <canvas id="fx-canvas" aria-hidden="true"></canvas>
+
+    <!-- Single shared WebGL2/WebGPU canvas rendering stage pet, playground pet & full-page cursor pet -->
     <canvas id="pet-canvas" aria-hidden="true"></canvas>
 
     <!-- High-contrast exact click-point reticle when pet cursor is active -->
@@ -34,7 +56,7 @@
 
     <!-- Floating compact top utility bar -->
     <header class="top-bar" role="banner">
-      <a class="brand-pill" href="#hero" id="brand-link">
+      <a class="brand-pill" href="#hero" id="brand-link" aria-label="DeskPaw 桌爪">
         <svg class="paw-icon" viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="7" cy="9.5" r="2.2" />
           <circle cx="12" cy="7.2" r="2.3" />
@@ -44,7 +66,43 @@
         <span id="brand-text">桌爪 DESKPAW</span>
       </a>
 
+      <nav class="chapter-nav" id="chapter-nav" aria-label="页面章节">
+        <button type="button" class="nav-chip" data-jump="animals" id="nav-animals">动物</button>
+        <button type="button" class="nav-chip" data-jump="outfits" id="nav-outfits">换装</button>
+        <button type="button" class="nav-chip" data-jump="actions" id="nav-actions">动作</button>
+        <a class="nav-chip" href="#playground" id="nav-playground">体验区</a>
+        <a class="nav-chip" href="#details" id="nav-details">详情</a>
+      </nav>
+
       <div class="top-controls">
+        <a
+          id="header-download-link"
+          class="utility-pill download-cta-pill"
+          href="https://github.com/lthero-big/deskpaw/releases/latest"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="前往 GitHub Releases 下载 DeskPaw"
+        >
+          <svg class="nav-action-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3a1 1 0 0 1 1 1v9.59l2.8-2.8a1 1 0 1 1 1.4 1.42l-4.5 4.5a1 1 0 0 1-1.4 0l-4.5-4.5a1 1 0 1 1 1.4-1.42l2.8 2.8V4a1 1 0 0 1 1-1zm-7 15a1 1 0 0 1 1 1v1h12v-1a1 1 0 1 1 2 0v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z" />
+          </svg>
+          <span id="header-download-text">下载</span>
+        </a>
+
+        <a
+          id="header-github-link"
+          class="utility-pill github-pill"
+          href="https://github.com/lthero-big/deskpaw"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="查看 DeskPaw GitHub 仓库"
+        >
+          <svg class="nav-action-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-1.05-.01-1.9-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.85.09-.66.35-1.12.64-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.72 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2z" />
+          </svg>
+          <span id="header-github-text">GitHub</span>
+        </a>
+
         <button
           type="button"
           id="cursor-toggle"
@@ -72,7 +130,7 @@
       <!-- CHAPTER 1: HERO -->
       <section class="hero-section" id="hero" data-chapter="hero" aria-labelledby="hero-title">
         <div class="hero-inner">
-          <p class="eyebrow" id="hero-eyebrow">RUST + WGPU 实时渲染 · 就在此页运行</p>
+          <p class="eyebrow" id="hero-eyebrow">正在此页实时运行 · 不是录播视频</p>
 
           <div class="hero-stage-wrap">
             <h1 class="poster-title hero-display" id="hero-title">
@@ -98,42 +156,49 @@
 
           <div class="hero-bottom">
             <p class="hero-lead" id="hero-lead">
-              这只追着你鼠标跑的小家伙不是视频，而是真正的 DeskPaw 引擎。内置 __DESKPAW_CHARACTER_COUNT__ 只动物、__DESKPAW_OUTFIT_COUNT__ 件服饰与 __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作，首版面向 Windows 10/11。
+              这只追着你鼠标跑的小家伙不是视频，而是正在网页里实时运行的 DeskPaw 桌宠。内置 __DESKPAW_CHARACTER_COUNT__ 只动物、__DESKPAW_OUTFIT_COUNT__ 件服饰与 __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作，现已发布 Windows 10/11 正式版。
             </p>
 
             <div class="hero-actions">
-              <button
-                type="button"
+              <a
                 class="pill-btn primary-btn"
                 id="download-btn"
-                disabled
-                aria-disabled="true"
+                href="https://github.com/lthero-big/deskpaw/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
                 aria-describedby="download-note"
               >
                 <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M12 3v11m0 0-4-4m4 4 4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
-                <span id="download-btn-text">Windows 版 · 即将发布</span>
-              </button>
+                <span id="download-btn-text">下载 Windows 版 v1.0.0</span>
+              </a>
 
               <a class="pill-btn secondary-btn" href="#animals" id="explore-btn">
-                <span id="explore-btn-text">往下滑换动物</span>
+                <span id="explore-btn-text">往下滑看展示</span>
                 <span class="arrow-icon" aria-hidden="true">↓</span>
+              </a>
+
+              <a class="pill-btn ghost-btn" href="#playground" id="playground-jump-btn">
+                <span id="playground-jump-text">直接去体验区</span>
               </a>
             </div>
 
-            <p class="micro-note" id="download-note">首个正式版发布前暂不开放下载</p>
+            <p class="micro-note" id="download-note">v1.0.0 正式版已发布 · Windows 10/11 x64，解压即用</p>
             <p class="status-banner" id="mode-notice" role="status" hidden></p>
           </div>
         </div>
       </section>
 
-      <!-- CHAPTER 2: SCROLL-DRIVEN CONTINUOUS ANIMAL SHOWCASE -->
-      <section class="showcase-track" id="animals" data-chapter="animals" aria-labelledby="showcase-title">
+      <!-- CHAPTERS 2 + 3 + 4: UNIFIED CONTINUOUS STICKY STAGE (ANIMALS -> OUTFITS -> ACTIONS) -->
+      <section class="showcase-track" id="animals" data-chapter="showcase" aria-labelledby="showcase-title">
+        <div class="chapter-anchor" id="outfits" aria-hidden="true"></div>
+        <div class="chapter-anchor" id="actions" aria-hidden="true"></div>
+
         <div class="showcase-sticky">
           <div class="showcase-top">
-            <p class="eyebrow" id="showcase-eyebrow">向下滚动 · 连续切换角色</p>
-            <p class="mono-meta" id="showcase-counter">展示 01 / 07 · 共内置 __DESKPAW_CHARACTER_COUNT__ 只</p>
+            <p class="eyebrow" id="showcase-eyebrow">01 换动物 · 向下滚动连续切换</p>
+            <p class="mono-meta" id="showcase-counter">动物 01 / 07 · 共内置 __DESKPAW_CHARACTER_COUNT__ 只</p>
           </div>
 
           <div class="showcase-stage-wrap">
@@ -163,18 +228,182 @@
               <button type="button" class="hop-chip" id="hop-btn">
                 <span id="hop-btn-text">蹦一下</span>
               </button>
+              <div class="track-switcher" id="track-switcher" role="group" aria-label="脚印样式" hidden>
+                <button type="button" class="track-chip is-active" data-track="snow" id="track-snow">雪地脚印</button>
+                <button type="button" class="track-chip" data-track="wet" id="track-wet">湿脚印</button>
+                <button type="button" class="track-chip" data-track="mud" id="track-mud">泥脚印</button>
+              </div>
             </div>
 
             <p class="animal-blurb" id="animal-blurb">
               圆润虎斑纹加一双圆眼，追光标、拍爪子、停下来揣手趴着都顺手。
             </p>
 
-            <nav class="animal-pills" id="animal-pills" aria-label="选择展示的动物"></nav>
+            <nav class="animal-pills" id="animal-pills" aria-label="选择当前阶段展示内容"></nav>
 
             <p class="micro-note" id="showcase-hint">
               往下滑转身换下一只，往回滑原路倒回；光标旁的小宠同步变身
             </p>
           </div>
+        </div>
+      </section>
+
+      <!-- CHAPTER 5: INTERACTIVE PLAYGROUND -->
+      <section class="playground-section" id="playground" aria-labelledby="pg-title">
+        <div class="section-shell">
+          <div class="section-head">
+            <p class="section-eyebrow" id="pg-eyebrow">04 实时互动体验区 · 现做现玩</p>
+            <h2 class="section-display" id="pg-title">亲手搭配，直接玩起来</h2>
+            <p class="section-lead" id="pg-lead">
+              直接打开就能玩的简化桌宠工作台：从 __DESKPAW_CHARACTER_COUNT__ 只内置动物、__DESKPAW_OUTFIT_COUNT__ 件服饰与 __DESKPAW_SET_COUNT__ 套主题搭配中自由组合，修改毛色、喂小鱼干、扔毛线球——选好的样子实时同步到光标宠物。
+            </p>
+          </div>
+
+          <div class="playground-grid">
+            <!-- Left: Live Interactive Arena -->
+            <div class="playground-arena-col">
+              <div class="playground-arena" id="pg-arena" tabindex="0" aria-label="桌面宠物互动体验区">
+                <div class="arena-top-bar">
+                  <span class="arena-badge" id="pg-sync-badge">
+                    <span class="badge-dot" aria-hidden="true"></span>
+                    <span id="pg-sync-text">已同步至光标宠物</span>
+                  </span>
+                  <span class="arena-pet-name" id="pg-active-pet-name">橘猫</span>
+                </div>
+
+                <img
+                  class="pg-fallback-img"
+                  id="pg-fallback-img"
+                  src="./fallbacks/marmalade.png"
+                  alt="体验区角色静态图"
+                  width="320"
+                  height="294"
+                  decoding="async"
+                />
+
+                <p class="arena-hint" id="pg-arena-hint">
+                  点击小宠可互动，扔出毛线球后可拖动甩出或看它自己追着拍打
+                </p>
+              </div>
+
+              <div class="pg-action-bar">
+                <button type="button" class="pg-btn pg-btn-accent" id="pg-feed-btn">喂小鱼干</button>
+                <button type="button" class="pg-btn pg-btn-accent" id="pg-ball-btn" aria-pressed="false">丢毛线球</button>
+                <button type="button" class="pg-btn" id="pg-random-btn">随机搭配</button>
+                <button type="button" class="pg-btn" id="pg-clear-btn">脱下全部</button>
+              </div>
+
+              <div class="pg-moves-wrap">
+                <span class="pg-moves-label" id="pg-moves-label">试个动作</span>
+                <div class="pg-moves-list" id="pg-moves-list"></div>
+              </div>
+            </div>
+
+            <!-- Right: Data-Driven Animal / Wardrobe / Coat Controls -->
+            <div class="playground-deck">
+              <p class="pg-fallback-banner" id="pg-deck-fallback" role="status" hidden></p>
+              <div class="deck-tabs" role="tablist" aria-label="体验区自定义分类">
+                <button type="button" class="deck-tab is-active" role="tab" aria-selected="true" aria-controls="panel-animals" id="tab-animals" data-tab="animals">选动物</button>
+                <button type="button" class="deck-tab" role="tab" aria-selected="false" aria-controls="panel-wardrobe" id="tab-wardrobe" data-tab="wardrobe">点图换装</button>
+                <button type="button" class="deck-tab" role="tab" aria-selected="false" aria-controls="panel-coat" id="tab-coat" data-tab="coat">改毛色</button>
+              </div>
+
+              <!-- Panel 1: Animals -->
+              <div class="deck-panel" role="tabpanel" id="panel-animals" aria-labelledby="tab-animals">
+                <div class="filter-row" id="pg-category-filters" role="group" aria-label="动物分类筛选"></div>
+                <div class="thumb-grid" id="pg-animal-grid"></div>
+              </div>
+
+              <!-- Panel 2: Wardrobe -->
+              <div class="deck-panel" role="tabpanel" id="panel-wardrobe" aria-labelledby="tab-wardrobe" hidden>
+                <div class="filter-row" id="pg-slot-filters" role="group" aria-label="服装部位筛选"></div>
+                <div class="filter-row sub-filter-row" id="pg-head-group-filters" role="group" aria-label="头饰分组" hidden></div>
+                <div class="thumb-grid" id="pg-garment-grid"></div>
+                <div class="color-editor" id="pg-garment-color-editor" hidden></div>
+                <p class="deck-hint" id="pg-wardrobe-hint">
+                  点击任意服装图片即可穿上，再点一次脱下；穿戴带前置要求的部件会自动配齐内搭。
+                </p>
+              </div>
+
+              <!-- Panel 3: Coat Color -->
+              <div class="deck-panel" role="tabpanel" id="panel-coat" aria-labelledby="tab-coat" hidden>
+                <div class="coat-editor" id="pg-coat-editor"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAPTER 6: ENDING (FEATURES, PRIVACY, SYSTEM REQUIREMENTS & DOWNLOAD, FAQ) -->
+      <section class="ending-band features-band" id="details" aria-labelledby="features-title">
+        <div class="section-shell">
+          <div class="section-head">
+            <p class="section-eyebrow" id="features-eyebrow">主要特色</p>
+            <h2 class="section-display" id="features-title">轻巧顺手，每一处都为长期挂在桌面设计</h2>
+          </div>
+          <div class="feature-grid" id="feature-grid"></div>
+        </div>
+      </section>
+
+      <section class="ending-band privacy-band" id="privacy" aria-labelledby="privacy-title">
+        <div class="section-shell">
+          <div class="section-head">
+            <p class="section-eyebrow" id="privacy-eyebrow">隐私承诺</p>
+            <h2 class="section-display" id="privacy-title">只在更新时联网，从不偷看你的键盘与数据</h2>
+          </div>
+          <div class="privacy-grid" id="privacy-grid"></div>
+        </div>
+      </section>
+
+      <section class="ending-band download-band" id="download" aria-labelledby="sys-title">
+        <div class="section-shell">
+          <div class="download-split">
+            <div class="sys-col">
+              <p class="section-eyebrow" id="sys-eyebrow">系统要求与下载</p>
+              <h2 class="section-display" id="sys-title">先做好 Windows 10/11，再走向更多平台</h2>
+              <ul class="sys-list" id="sys-list"></ul>
+            </div>
+
+            <div class="download-card">
+              <h3 class="download-card-title" id="download-card-title">下载 Windows 正式版 v1.0.0</h3>
+              <p class="download-card-body" id="download-card-body">
+                DeskPaw Windows v1.0.0 正式版已发布，支持 Windows 10/11（64 位），解压即用、免安装运行；支持软件自动更新与 7 类独立内容包，也可先在上方体验区试玩。
+              </p>
+              <div class="download-card-actions">
+                <a
+                  class="pill-btn primary-btn"
+                  id="ending-download-btn"
+                  href="https://github.com/lthero-big/deskpaw/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 3v11m0 0-4-4m4 4 4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span id="ending-download-btn-text">下载 Windows 版 v1.0.0</span>
+                </a>
+                <a
+                  class="pill-btn secondary-btn"
+                  id="ending-repo-link"
+                  href="https://github.com/lthero-big/deskpaw"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  查看 GitHub 仓库
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="ending-band faq-band" id="faq" aria-labelledby="faq-title">
+        <div class="section-shell">
+          <div class="section-head">
+            <p class="section-eyebrow" id="faq-eyebrow">常见问题</p>
+            <h2 class="section-display" id="faq-title">你可能关心的几件事</h2>
+          </div>
+          <div class="faq-list" id="faq-list"></div>
         </div>
       </section>
     </main>
@@ -185,10 +414,10 @@
         <div class="footer-head">
           <p class="footer-title" id="footer-title">轻巧留在桌面，不打扰手头的事。</p>
           <p class="footer-stats" id="footer-stats">
-            数据直接读取自核心代码：__DESKPAW_CHARACTER_COUNT__ 个内置角色 · __DESKPAW_OUTFIT_COUNT__ 件可搭配服饰 · __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作 · __DESKPAW_ACT_COUNT__ 种状态动作。
+            当前内置：__DESKPAW_CHARACTER_COUNT__ 只动物 · __DESKPAW_OUTFIT_COUNT__ 件可搭配服饰 · __DESKPAW_SET_COUNT__ 套主题搭配 · __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作 · __DESKPAW_ACT_COUNT__ 种动作状态。
           </p>
           <p class="footer-privacy" id="footer-privacy">
-            只在检查和下载更新时联网，不上传任何数据；本页不加载第三方脚本、字体或统计跟踪。
+            只在检查和下载更新时联网，不上传任何数据；键盘互动默认关闭，不记录按了什么键；本页不加载第三方脚本或统计跟踪。
           </p>
         </div>
 
@@ -208,6 +437,13 @@
           </div>
 
           <div class="footer-col">
+            <h3 id="footer-audio-heading">声音来源</h3>
+            <p id="footer-audio-body">
+              程序不含上游音频；动物叫声与呼噜剪辑自逐条核对过的 CC0 / 公有领域真实录音，点击与滚动音效为自合成，详见 crates/audio/sounds/README.md。
+            </p>
+          </div>
+
+          <div class="footer-col">
             <h3 id="footer-fonts-heading">随站字体</h3>
             <p id="footer-fonts-body">
               Rubik、JetBrains Mono、Noto Sans CJK SC 与基于思源黑体 Heavy 裁剪改名的 DeskPaw Display SC，均按 SIL OFL 1.1 随站分发。
@@ -216,7 +452,7 @@
         </div>
 
         <div class="footer-bar">
-          <span class="footer-mark">DeskPaw · Rust + wgpu</span>
+          <span class="footer-mark">DeskPaw（桌爪）</span>
           <a
             class="footer-link"
             id="footer-repo-link"

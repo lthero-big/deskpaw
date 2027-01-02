@@ -108,6 +108,7 @@ pub struct Preview {
     cursor_in_stage: bool,
     last_cursor: (f64, f64),
     cursor_idle: f32,
+    zoom_boost: f32,
     hover_btn: Option<PreviewAction>,
     hover_random: bool,
     flash_btn: Option<(PreviewAction, f32)>,
@@ -161,6 +162,7 @@ impl Preview {
             cursor_in_stage: false,
             last_cursor: (168.0, 380.0),
             cursor_idle: 10.0,
+            zoom_boost: 0.,
             hover_btn: None,
             hover_random: false,
             flash_btn: None,
@@ -204,19 +206,20 @@ impl Preview {
     }
 
     /// 预览当前是否有活跃互动（无互动时不提高刷新率，也不做多余物理模拟）。
-    #[cfg(test)]
     pub fn is_interacting(&self) -> bool {
-        self.interacted
-            && (self.cursor_in_stage
-                || self.orbit_dragging
-                || self.pressed_stage
-                || self.resetting
-                || self.yarn.is_present()
-                || self.follower.food().is_some()
-                || self.action_sync.is_some()
-                || self.flash_btn.is_some()
-                || self.follower.state.act != Act::Idle
-                || self.follower.state.idle_move.is_some())
+        self.zoom_boost > 0.
+            || self.hover_outfit.is_some()
+            || self.interacted
+                && ((self.cursor_in_stage && self.cursor_idle < 0.5)
+                    || self.orbit_dragging
+                    || self.pressed_stage
+                    || self.resetting
+                    || self.yarn.is_present()
+                    || self.follower.food().is_some()
+                    || self.action_sync.is_some()
+                    || self.flash_btn.is_some()
+                    || !matches!(self.follower.state.act, Act::Idle | Act::Sit | Act::Sleep)
+                    || self.follower.state.idle_move.is_some())
     }
 
     /// 取出是否需要重绘静态外壳（例如顶部状态胶囊文字变化）。
@@ -333,6 +336,7 @@ impl Preview {
         let old_p = core_to_stage(self.follower.pos);
         let rel = (old_p.0 - old.center.0, old_p.1 - old.center.1);
         self.zoomed = on;
+        self.zoom_boost = 0.5;
         self.pressed_stage = false;
         self.orbit_dragging = false;
         self.orbit_start = None;
@@ -366,6 +370,7 @@ impl Preview {
             return false;
         }
         self.zoom_index = idx;
+        self.zoom_boost = 0.5;
         self.clamp_entities_to_layout();
         self.stage_dirty_chrome = true;
         true
@@ -523,8 +528,6 @@ impl Preview {
                     let d_angle = (dx * sensitivity) as f32;
                     self.follower.state.heading = wrap_angle(self.follower.state.heading + d_angle);
                     self.follower.state.turn_rate = (d_angle / 0.033).clamp(-14.0, 14.0);
-                    self.stage_dirty_chrome = true;
-                    changed = true;
                 }
                 self.orbit_last_x = Some(fx);
             }
@@ -697,6 +700,7 @@ impl Preview {
         let prev = self.last_time.replace(time);
         let dt = prev.map(|p| (time - p).clamp(0.0, 0.05)).unwrap_or(0.0);
 
+        self.zoom_boost = (self.zoom_boost - dt).max(0.);
         if let Some((_, rem)) = &mut self.flash_btn {
             *rem -= dt;
             if *rem <= 0.0 {
@@ -873,8 +877,11 @@ impl Preview {
     fn sync_badge(&mut self) {
         let now = self.status_badge();
         if now != self.last_badge {
+            // 连续转身时角度文字随舞台更新，只有切换状态才需重画外壳。
+            if !matches!((&self.last_badge, &now), (StatusBadge::Orbiting(_), StatusBadge::Orbiting(_))) {
+                self.stage_dirty_chrome = true;
+            }
             self.last_badge = now;
-            self.stage_dirty_chrome = true;
         }
     }
 
@@ -889,7 +896,9 @@ impl Preview {
         fill_rrect_tb(dst, scale, [24.0, 444.0, 288.0, 172.0], 0.0, 22.0, 0xfff3df, 255);
 
         let badge = self.status_badge();
-        draw_status_pill(dst, scale, &bold, 38.0, 106.0, 190.0, &badge);
+        if !self.orbit_dragging || self.zoomed {
+            draw_status_pill(dst, scale, &bold, 38.0, 106.0, 190.0, &badge);
+        }
 
         // 右上角「放大」按钮
         let zoom_hover = self.hover_btn == Some(PreviewAction::Zoom);
@@ -1033,20 +1042,10 @@ impl Preview {
         fill_rrect_tb(dst, scale, [cx, 532.0, cw, cy + ch - 532.0], 0.0, 24.0, 0xfff3df, 255);
 
         // 左上角状态胶囊
-        let (dir, deg) = heading_label(self.follower.state.heading);
-        let angle_off = wrap_angle(self.follower.state.heading - FRONT_HEADING).abs() > 0.35;
-        let badge_text = if self.orbit_dragging || angle_off {
-            format!("放大预览 · {} · {dir} {deg}°", super::name(&self.character))
-        } else {
-            format!("放大预览 · {}", super::name(&self.character))
-        };
-        let bw = (bold.measure_text_width(&badge_text, 13.0).ceil() + 36.0).clamp(140.0, 310.0);
         let bx0 = cx + 18.0;
         let by0 = cy + 14.0;
-        fill_rrect(dst, scale, [bx0, by0, bw, 30.0], 15.0, 0xead8c7, 255);
-        fill_rrect(dst, scale, [bx0 + 1.0, by0 + 1.0, bw - 2.0, 28.0], 14.0, 0xfffaf3, 255);
-        fill_circle(dst, scale, bx0 + 15.0, by0 + 15.0, 4.0, if self.orbit_dragging { RED } else { 0x488b70 }, 255);
-        draw_text_fit(dst, scale, &bold, bx0 + 25.0, by0 + 15.0, bw - 34.0, &badge_text, 13.0, INK, false);
+        // 拖动期间预留最长角度文字的空间，倍率按钮与命中区域保持不动。
+        let bw = if self.orbit_dragging { 310.0 } else { self.zoom_badge(dst, scale, &bold, bx0, by0) };
 
         // 倍率切换分段胶囊（1× / 1.5× / 2×）
         let sx = bx0 + bw + 10.0;
@@ -1161,6 +1160,26 @@ impl Preview {
         p.hit((start_x + 450.0) as i32, row_y as i32, 138, 40, super::Action::Preview(PreviewAction::Reset));
     }
 
+    fn zoom_badge(&self, dst: &mut Pixmap, scale: f32, bold: &FontSet, x: f32, y: f32) -> f32 {
+        let (dir, deg) = heading_label(self.follower.state.heading);
+        let angle_off = wrap_angle(self.follower.state.heading - FRONT_HEADING).abs() > 0.35;
+        let label = if self.orbit_dragging || angle_off {
+            format!("放大预览 · {} · {dir} {deg}°", super::name(&self.character))
+        } else {
+            format!("放大预览 · {}", super::name(&self.character))
+        };
+        let w = (bold.measure_text_width(&label, 13.0).ceil() + 36.0).clamp(140.0, 310.0);
+        fill_rrect(dst, scale, [x, y, w, 30.0], 15.0, 0xead8c7, 255);
+        fill_rrect(dst, scale, [x + 1.0, y + 1.0, w - 2.0, 28.0], 14.0, 0xfffaf3, 255);
+        fill_circle(dst, scale, x + 15.0, y + 15.0, 4.0, if self.orbit_dragging { RED } else { 0x488b70 }, 255);
+        draw_text_fit(dst, scale, bold, x + 25.0, y + 15.0, w - 34.0, &label, 13.0, INK, false);
+        w
+    }
+
+    pub fn orbiting(&self) -> bool {
+        self.orbit_dragging
+    }
+
     /// 把实时宠物、食物、毛线球与特效画进给定的局部舞台缓冲 `stage_buf`（相对于窗口 `(ox, oy)` 像素原点）。
     pub fn draw_live_into(
         &mut self,
@@ -1174,6 +1193,14 @@ impl Preview {
     ) {
         let layout = self.layout();
         let stage = layout.stage;
+        if self.orbit_dragging {
+            let (x, y) = (ox as f32 / scale, oy as f32 / scale);
+            if self.zoomed {
+                self.zoom_badge(stage_buf, scale, bold, ZOOM_CARD_RECT[0] + 18.0 - x, ZOOM_CARD_RECT[1] + 14.0 - y);
+            } else {
+                draw_status_pill(stage_buf, scale, bold, 38.0 - x, 106.0 - y, 190.0, &self.status_badge());
+            }
+        }
         let pad = if self.zoomed { ZOOM_PAD } else { STAGE_PAD };
 
         // 非同步模式下首次穿扩展服装时，触发后台编译并用当前管线继续画出角色（绝不卡住或变空白）

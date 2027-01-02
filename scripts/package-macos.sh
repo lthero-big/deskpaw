@@ -11,7 +11,7 @@ fi
 
 BIN_PATH=$1
 OUT_DIR=$2
-VERSION=${3:-1.0.0}
+VERSION=${3:-1.0.1}
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 if [ ! -x "$BIN_PATH" ]; then

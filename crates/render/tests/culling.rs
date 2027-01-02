@@ -1015,3 +1015,56 @@ fn generic_body_parts_isolate_extras_pipeline() {
         assert!(g.renderer().extras_pipeline_created(), "{} 应按需创建扩展管线", ch.id);
     }
 }
+
+/// 逐个检查仓库 `content/characters/` 中五个扩展角色的图元数、面积预算与裁剪逐像素一致性。
+#[test]
+fn content_pack_five_characters_cull_and_stay_within_budget() {
+    let mut lock = one_at_a_time();
+    let (fast, slow) = lock.pair();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/characters");
+    let (chars, bad) = cat_core::load_dir(&dir).unwrap();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(chars.len(), 5);
+
+    let heavy = heaviest();
+    let whole = 240.0 * 220.0;
+    let states: Vec<State> = Act::ALL
+        .into_iter()
+        .map(|a| State::still(a, 0.6, -0.8, 1.6))
+        .chain(MoveLibrary::builtin().items().iter().map(|m| State::still_idle_move(m.clone(), m.duration() * 0.55, -0.8)))
+        .collect();
+
+    for ch in &chars {
+        let skin = fast.load(ch).unwrap();
+        let mut areas = Vec::new();
+        let mut max_bare = 0usize;
+        let mut max_heavy = 0usize;
+        for (si, st) in states.iter().enumerate() {
+            for (outfit, is_heavy) in [(&Outfit::default(), false), (&heavy, true)] {
+                let drawing = posed(ch, outfit, st);
+                let Drawing::Rig(rig) = &drawing else { unreachable!() };
+                if is_heavy {
+                    max_heavy = max_heavy.max(rig.prims.len());
+                    assert!(rig.prims.len() <= 128, "{} 满装超上限：{}", ch.id, rig.prims.len());
+                } else {
+                    max_bare = max_bare.max(rig.prims.len());
+                    assert!(rig.prims.len() <= 44, "{} 裸身超上限：{}", ch.id, rig.prims.len());
+                }
+                fast.renderer().counts();
+                let a = fast.image(&drawing, &skin, 1.0).unwrap();
+                let share = fast.renderer().counts().shaded as f64 / whole;
+                assert!(share <= 0.52, "{} {:?} heavy={is_heavy} 面积超标：{share:.3}", ch.id, st.act);
+                areas.push(share);
+                // 抽样校验裁剪前后一致（含 Sit/Type/Sleep/Roll/闲置动作，macOS 复用 Metal 容差助手）
+                if si % 4 == 0 || matches!(st.act, Act::Sit | Act::Type | Act::Roll | Act::Sleep) {
+                    let b = slow.image(&drawing, &skin, 1.0).unwrap();
+                    assert_cull_matches(&a, &b, &format!("{} {:?} heavy={is_heavy}", ch.id, st.act));
+                }
+            }
+        }
+        let mean = areas.iter().sum::<f64>() / areas.len() as f64;
+        let peak = areas.iter().cloned().fold(0.0, f64::max);
+        println!("pack5 {}: bare={max_bare}/44 heavy={max_heavy}/128 mean={mean:.3} peak={peak:.3}", ch.id);
+        assert!(mean <= 0.38, "{} 平均面积超标：{mean:.3}", ch.id);
+    }
+}
