@@ -61,13 +61,8 @@ pub struct Card {
 }
 impl Card {
     pub fn new(at: POINT) -> Result<Self> {
-        let window = Overlay::notice()?;
-        let work = desktop::work_area(at)?;
-        let scale = (scale_at(at) as f32)
-            .min((work.right - work.left) as f32 / 384.)
-            .min((work.bottom - work.top) as f32 / 278.);
-        let at =
-            POINT { x: work.right - (384. * scale).round() as i32, y: work.bottom - (278. * scale).round() as i32 };
+        let window = Overlay::notice(false)?;
+        let (at, scale) = placement(at)?;
         let (request, rx) = channel::<(ContentStatus, Option<std::sync::Arc<cat_update::content::Offer>>)>();
         let (tx, frames) = channel();
         std::thread::Builder::new().name("content-notice".into()).spawn(move || {
@@ -119,14 +114,69 @@ impl Card {
             if !same_action(&state, updates.content_status()) {
                 continue;
             }
-            let size = (image.width(), image.height());
-            let mut picture = Picture::new(size)?;
-            picture.fill(&mut image.data().chunks_exact(size.0 as usize * 4));
-            picture.put(&self.window, self.at)?;
-            self.window.show(true);
+            present(&self.window, self.at, &image)?;
             self.visible = Some(state);
             updates.shown();
         }
         Ok(false)
+    }
+}
+
+fn placement(at: POINT) -> Result<(POINT, f32)> {
+    let work = desktop::work_area(at)?;
+    let scale =
+        (scale_at(at) as f32).min((work.right - work.left) as f32 / 384.).min((work.bottom - work.top) as f32 / 278.);
+    let at = POINT { x: work.right - (384. * scale).round() as i32, y: work.bottom - (278. * scale).round() as i32 };
+    Ok((at, scale))
+}
+
+fn present(window: &Overlay, at: POINT, image: &tiny_skia::Pixmap) -> Result<()> {
+    let size = (image.width(), image.height());
+    let mut picture = Picture::new(size)?;
+    picture.fill(&mut image.data().chunks_exact(size.0 as usize * 4));
+    picture.put(window, at)?;
+    window.show(true);
+    Ok(())
+}
+
+/// A one-shot notice. It never marks an update as seen or handles an update action.
+pub struct Temporary {
+    window: Overlay,
+    at: POINT,
+    scale: f32,
+    render: Option<std::thread::JoinHandle<Option<tiny_skia::Pixmap>>>,
+    shown: Option<std::time::Instant>,
+}
+
+impl Temporary {
+    pub fn new(cursor: POINT) -> Result<Self> {
+        let (at, scale) = placement(cursor)?;
+        let window = Overlay::notice(true)?;
+        let render = std::thread::Builder::new().name("unpack-notice".into()).spawn(move || {
+            let mut image = crate::notice::Painter::new().ok()?.temporary(scale);
+            for b in image.data_mut().chunks_exact_mut(4) {
+                b.swap(0, 2);
+            }
+            Some(image)
+        })?;
+        Ok(Self { window, at, scale, render: Some(render), shown: None })
+    }
+
+    pub fn finished(&mut self, click: Option<(i32, i32)>) -> bool {
+        if let Some((x, y)) = click {
+            if (x, y) == (-1, -1)
+                || ((28.0..356.).contains(&(x as f32 / self.scale)) && (214.0..250.).contains(&(y as f32 / self.scale)))
+            {
+                return true;
+            }
+        }
+        if self.render.as_ref().is_some_and(|job| job.is_finished()) {
+            let Some(image) = self.render.take().and_then(|job| job.join().ok().flatten()) else { return true };
+            if present(&self.window, self.at, &image).is_err() {
+                return true;
+            }
+            self.shown = Some(std::time::Instant::now());
+        }
+        self.shown.is_some_and(|time| time.elapsed().as_secs() >= 20)
     }
 }

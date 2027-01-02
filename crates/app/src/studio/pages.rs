@@ -476,6 +476,7 @@ fn preferences(
             p.text(348, y, group, 16, INK, true);
             if group == "更新" {
                 let active = info.button().1 && !matches!(info.content, crate::update::ContentStatus::Downloading(_));
+                p.button(648, y - 17, 144, "打开所在文件夹", OpenFolder, false);
                 p.button(804, y - 17, 112, "检查更新", active.then_some(CheckUpdate), false);
             } else if group == "快捷键" {
                 p.text(

@@ -1936,6 +1936,18 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     let mut child = run.start();
     let pid = child.id();
     wait_for("内容包测试启动", 30, || overlay().is_some() && arrow() != own);
+    // The test executable lives under the real temporary directory. Closing its
+    // unpack notice must not dismiss a later content offer or exit the pet.
+    let unpack = || unsafe { FindWindowW(w!("DeskPawUnpack"), None) }
+        .ok().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool());
+    wait_for("临时目录解压提示", 15, || unpack().is_some());
+    let hwnd = unpack().unwrap();
+    let bounds = rect(hwnd);
+    let x = (bounds.right - bounds.left) / 2;
+    let y = (bounds.bottom - bounds.top) * 232 / 278;
+    unsafe { PostMessageW(Some(hwnd), WM_LBUTTONUP, WPARAM(0), LPARAM(((y << 16) | x) as isize)) }.unwrap();
+    wait_for("关闭解压提示", 5, || unpack().is_none());
+    assert_running(&mut child);
     open_studio();
     wait_log(&mut child, "设置窗口：已显示", 1);
     let initial = studio_shown(&mut child, "content-open");
@@ -1952,6 +1964,7 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     let notice =
         || unsafe { FindWindowW(w!("DeskPawNotice"), None) }.ok().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool());
     wait_for("显示新内容提醒", 60, || notice().is_some());
+    assert!(unpack().is_none());
     assert!(!run.root.join("app/deskpaw.content/a.pack").exists());
     let card = notice().unwrap();
     Shot::take(card, "content-offer");

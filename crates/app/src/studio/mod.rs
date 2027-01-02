@@ -178,6 +178,7 @@ pub enum Action {
     Step(Field, i32),
     Limit(usize),
     CheckUpdate,
+    OpenFolder,
     InstallUpdate,
     ContentAction,
     ToyPick(usize),
@@ -220,7 +221,7 @@ impl Action {
             // Pick 重建场景，毛色及描边由 Scene::apply 单独同步。
             Record(_) | Bind(..) | Page(_) | Pick(_) | CategoryFilter(_) | CoatTab(_) | CoatColor(..)
             | CoatPalette(_) | CoatReset | SelectIdleMove(_) | ToggleIdleMove(_) | TryIdleMove(_) | Follow(_)
-            | Toggle(_) | Slide(_) | EditNumber(_) | SetNumber(_) | Step(..) | Limit(_) | CheckUpdate
+            | Toggle(_) | Slide(_) | EditNumber(_) | SetNumber(_) | Step(..) | Limit(_) | CheckUpdate | OpenFolder
             | ContentAction | InstallUpdate | ToyPick(_) | TrackPick(_) | Tab(_) | HeadGroup(_) | Palette(..) | OutlineColorPick(_)
             | OutlinePalette | Shade | Hue | FocusColorInput | CopyColor | Save | ConfirmSave(_) | Delete(_)
             | ConfirmDelete(_) | Cancel | Hold | Preview(_) | Close => false,
@@ -2346,11 +2347,16 @@ mod tests {
                     assert!(r.y >= 150 && r.y + r.h <= 610);
                 }
                 let y = center.unwrap();
+                let (folder, _) = hits.iter().find(|(_, a)| *a == OpenFolder).unwrap();
+                assert_eq!((folder.y, folder.h), (y - 17, 34));
+                assert!(folder.x + folder.w < 804);
+                assert!(matches!(ui.canvas.hits.iter().rev().find(|(r, _)| r.contains(720, y)), Some((_, OpenFolder))));
                 for (x, dy) in [(803, 0), (804, 0), (915, 0), (916, 0), (860, -18), (860, -17), (860, 16), (860, 17)] {
                     let inside = (804..916).contains(&x) && (-17..17).contains(&dy);
                     let hit = hits.iter().any(|(r, a)| *a == CheckUpdate && r.contains(x, y + dy));
                     assert_eq!(hit, inside && name == "enabled");
                 }
+                assert!(matches!(press(&mut ui, OpenFolder), Some((OpenFolder, _, _))));
             }
         }
     }

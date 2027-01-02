@@ -1,4 +1,5 @@
 //! Windows 系统层：主循环，以及启动、退出和互相接替。
+mod folder;
 mod guard;
 mod notice;
 mod hotkeys;
@@ -586,6 +587,10 @@ fn follow_mouse(
     }
     updates.auto_content(store.settings().auto_content);
     let mut card = None;
+    let mut unpack_pending = exe().is_ok_and(|path| folder::should_remind(entry, measuring, &path));
+    let mut unpack = None;
+    let mut opening: Option<std::thread::JoinHandle<bool>> = None;
+    const OPEN_FAILED: &str = "无法打开程序所在文件夹，请检查文件是否已移动或删除。";
     let mut balloon = None;
     let mut unconfirmed = (*entry == update::Entry::Updated).then(Instant::now);
     let mut food_retry = Instant::now();
@@ -635,6 +640,18 @@ fn follow_mouse(
             covered = notice::fullscreen();
         }
         let mut content_click = false;
+        // Only one overlay owns notice clicks. Never pass an unpack click to a download button.
+        let notice_click = news.notice.filter(|_| unpack.is_none());
+        if news.display_changed || covered.is_some() || updates.show_card {
+            unpack = None;
+        } else if card.is_none() {
+            if std::mem::take(&mut unpack_pending) {
+                unpack = notice::Temporary::new(at).ok();
+            }
+            if unpack.as_mut().is_some_and(|notice| notice.finished(news.notice)) {
+                unpack = None;
+            }
+        }
         if news.display_changed || !updates.show_card || covered.is_some() {
             card = None;
         } else {
@@ -642,7 +659,7 @@ fn follow_mouse(
                 card = notice::Card::new(at).ok();
             }
             if let Some(active) = &mut card {
-                match active.tick(&mut updates, news.notice) {
+                match active.tick(&mut updates, notice_click) {
                     Ok(clicked) => content_click = clicked,
                     Err(_) => {
                         updates.show_card = false;
@@ -784,6 +801,11 @@ fn follow_mouse(
             Some(c) => crate::studio::CatalogView::from_catalog(c),
             None => crate::studio::CatalogView::builtin(&builtins),
         };
+        if opening.as_ref().is_some_and(|task| task.is_finished()) {
+            if !opening.take().is_some_and(|task| task.join().unwrap_or(false)) {
+                pending_notices.push(OPEN_FAILED.to_owned());
+            }
+        }
         while let Some((action, value, random)) = studio.next() {
             use crate::studio::Action::*;
             if action == ContentAction {
@@ -803,6 +825,15 @@ fn follow_mouse(
             }
             if action == InstallUpdate {
                 install = true;
+                continue;
+            }
+            if action == OpenFolder {
+                if opening.is_none() {
+                    match std::thread::Builder::new().name("open-folder".into()).spawn(folder::reveal) {
+                        Ok(task) => opening = Some(task),
+                        Err(_) => pending_notices.push(OPEN_FAILED.to_owned()),
+                    }
+                }
                 continue;
             }
             if action == CheckUpdate {

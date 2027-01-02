@@ -69,8 +69,9 @@ impl Overlay {
     pub fn new(display: Display, (width, height): (u32, u32)) -> Result<Self> {
         Self::create(display, width, height, CLASS, false)
     }
-    pub fn notice() -> Result<Self> {
-        Self::create(Display::Layered, 1, 1, w!("DeskPawNotice"), true).inspect(|w| NOTICE.set(w.hwnd))
+    pub fn notice(temporary: bool) -> Result<Self> {
+        let class = if temporary { w!("DeskPawUnpack") } else { w!("DeskPawNotice") };
+        Self::create(Display::Layered, 1, 1, class, true).inspect(|w| NOTICE.set(w.hwnd))
     }
     pub fn stamp() -> Result<Self> {
         Self::create(Display::Layered, 1, 1, w!("DeskPawTrack"), false)
