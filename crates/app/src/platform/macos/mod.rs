@@ -6,6 +6,7 @@ mod autostart;
 mod bitmap;
 mod desktop;
 mod hotkeys;
+mod install;
 mod keyboard;
 mod keymap;
 mod notice;
@@ -32,8 +33,8 @@ use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType,
+    NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
 };
 use objc2_foundation::{
     ns_string, MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes,
@@ -398,6 +399,40 @@ define_class!(
             self.ivars().display_changed.set(true);
         }
 
+        /// 点击程序坞图标或再次从访达打开应用时，打开设置窗口或将其带到最前。
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_handle_reopen(&self, _sender: &NSApplication, _has_visible_windows: bool) -> bool {
+            self.open_studio_now();
+            true
+        }
+
+        /// 关闭设置窗口后宠物继续常驻运行，不随最后一个普通窗口关闭而退出。
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn should_terminate_after_last_window_closed(&self, _sender: &NSApplication) -> bool {
+            false
+        }
+
+        /// 程序坞右键「退出」或 Cmd+Q 时，立即恢复系统鼠标、保存设置并释放所有悬浮窗与资源。
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
+            self.ivars().exit_reason.set(Some(Exit::Quit));
+            pointer::restore();
+            if let Some(mut state) = self.ivars().state.borrow_mut().take() {
+                if let Some(timer) = state.timer.take() {
+                    timer.invalidate();
+                }
+                state.studio.close();
+                state.pet_menu = None;
+                state.notice_card = None;
+                state.ball.hide();
+                state.fish.hide();
+                state.trail.clear();
+                state.overlay.set_visible(false);
+                let _ = state.store.flush();
+            }
+            NSApplicationTerminateReply::TerminateNow
+        }
+
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
             pointer::restore();
@@ -417,10 +452,24 @@ define_class!(
                 self.tick();
             });
         }
+
+        #[unsafe(method(onOpenSettings:))]
+        fn on_open_settings(&self, _sender: Option<&AnyObject>) {
+            self.open_studio_now();
+        }
     }
 );
 
 impl DeskPawController {
+    fn open_studio_now(&self) {
+        let mtm = self.mtm();
+        let raw_cursor = NSEvent::mouseLocation();
+        let cursor = p2(raw_cursor.x, raw_cursor.y);
+        if let Some(state) = self.ivars().state.borrow_mut().as_mut() {
+            state.studio.open(mtm, state.store.settings(), cursor);
+        }
+    }
+
     fn new(mtm: MainThreadMarker, state: RuntimeState) -> Retained<Self> {
         let ivars = ControllerIvars {
             state: RefCell::new(Some(state)),
@@ -997,13 +1046,53 @@ pub fn run(command: Command) -> Result<()> {
     }
 }
 
+fn install_main_menu(mtm: MainThreadMarker, app: &NSApplication, controller: &DeskPawController) {
+    let main_menu = NSMenu::new(mtm);
+    let app_item = NSMenuItem::new(mtm);
+    main_menu.addItem(&app_item);
+
+    let app_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("DeskPaw"));
+    let settings_item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            ns_string!("设置…"),
+            Some(sel!(onOpenSettings:)),
+            ns_string!(","),
+        )
+    };
+    unsafe { settings_item.setTarget(Some(controller)) };
+    app_menu.addItem(&settings_item);
+    app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+
+    let quit_item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            ns_string!("退出 DeskPaw"),
+            Some(sel!(terminate:)),
+            ns_string!("q"),
+        )
+    };
+    app_menu.addItem(&quit_item);
+    app_item.setSubmenu(Some(&app_menu));
+    app.setMainMenu(Some(&main_menu));
+}
+
 pub(super) fn start_loop(mut options: Options, entry: &update::Entry) -> Result<Exit> {
+    let mtm = MainThreadMarker::new().ok_or("DeskPaw 必须在 macOS 主线程运行")?;
+    let app = NSApplication::sharedApplication(mtm);
+    // 在程序坞显示图标（同时保留顶部菜单栏图标）；宠物悬浮窗均为 NonactivatingPanel 且不抢焦点。
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+
+    // 手动从磁盘映像、下载目录或系统临时隔离位置直接打开时，在获取单实例锁前提示移到「应用程序」。
+    if *entry == update::Entry::Manual && install::check_before_launch(mtm) == install::LaunchDecision::Exit {
+        return Ok(Exit::Quit);
+    }
+
     let dir = app_support_dir()?;
     let _lock = SingleInstance::try_acquire(&dir)?
         .ok_or("另一个 DeskPaw 实例正在启动，请稍后重试")?;
     let _restore_cursor = pointer::RestoreOnDrop;
 
-    let mtm = MainThreadMarker::new().ok_or("DeskPaw 必须在 macOS 主线程运行")?;
     SIGNAL_QUIT.store(false, Ordering::SeqCst);
     SIGNAL_OPEN_STUDIO.store(false, Ordering::SeqCst);
     install_signal_handlers();
@@ -1017,9 +1106,6 @@ pub(super) fn start_loop(mut options: Options, entry: &update::Entry) -> Result<
         log(&format!("程序内部错误{place}：{}", info.payload_as_str().unwrap_or("原因未知")));
         default_hook(info);
     }));
-
-    let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
     let mut store = Store::open(&dir)?;
     if options.follow == 24.0 {
@@ -1138,6 +1224,7 @@ pub(super) fn start_loop(mut options: Options, entry: &update::Entry) -> Result<
     };
 
     let controller = DeskPawController::new(mtm, state);
+    install_main_menu(mtm, &app, &controller);
     app.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
 
     let timer = unsafe {

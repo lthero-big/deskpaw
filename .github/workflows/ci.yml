@@ -167,13 +167,20 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo build --release -p cat-cursor --locked
-      - name: Package ad-hoc signed DeskPaw.app
+      - name: Package and verify ad-hoc signed DeskPaw.dmg
         run: scripts/package-macos.sh target/release/deskpaw dist
       - uses: actions/upload-artifact@v4
         with:
           name: DeskPaw-macos-arm64
-          path: dist/DeskPaw-macos-arm64.zip
+          path: dist/DeskPaw-macos-arm64.dmg
           retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-install-previews
+          path: |
+            dist/dmg-install-window-preview.png
+            dist/move-to-applications-prompt-preview.png
+          retention-days: 7
 
   # 用一次性密钥编译两个版本，在真实桌面上走完升级、换回和内容包热更新，并生成试玩包
   update:

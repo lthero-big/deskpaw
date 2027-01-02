@@ -165,6 +165,7 @@ impl Card {
         );
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setFloatingPanel(true);
+        panel.setBecomesKeyOnlyIfNeeded(true);
         panel.setHidesOnDeactivate(false);
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
