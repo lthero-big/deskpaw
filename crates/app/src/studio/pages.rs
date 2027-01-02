@@ -216,86 +216,22 @@ pub fn active_category(s: &Settings, all: &[Character]) -> Option<cat_core::Cate
     all.iter().any(|c| c.category == wanted).then_some(wanted)
 }
 impl Studio {
+    /// 仅重画右侧独立内容区（`[320, 84, 640, 556]`），不触碰顶部导航栏与左侧实时预览外壳，
+    /// 且通过备份/还原顶栏像素保证 `canvas.base` 与整窗 `paint()` 逐像素一致。
+    pub(super) fn paint_scroll_only(&mut self, i: usize, o: &Outfit) {
+        self.canvas.save_right_top();
+        self.canvas.hits.retain(|(r, _)| r.x < 320 || r.y < 84);
+        self.canvas.rect(320, 84, 640, 556, 0, PAPER);
+        let hit_start = self.canvas.hits.len();
+        self.paint_right_pane(i, o, hit_start);
+        self.canvas.restore_right_top();
+    }
+
     pub(super) fn paint(&mut self, i: usize, o: &Outfit) {
         let p = &mut self.canvas;
         let s = &self.settings;
-        let c = &self.all[i];
         p.hits.clear();
-        self.move_stage = None;
-        self.move_cards.clear();
-        self.wardrobe_cards.clear();
         p.rect(0, 0, 960, 640, 0, PAPER);
-        let dressable = !matches!(c.look, Look::Picture(_));
-        let char_filter = active_category(s, &self.all);
-        let filtered_chars: Vec<(usize, &Character)> = self
-            .all
-            .iter()
-            .enumerate()
-            .filter(|(_, ch)| char_filter.is_none_or(|cat| ch.category == cat))
-            .collect();
-        if self.page == PAGE_CHARACTERS {
-            let rows = filtered_chars.len().div_ceil(5) as i32;
-            let max = (292 + rows * 141 - 13 + 16 - 640).max(0);
-            self.scroll = self.scroll.clamp(0, max);
-            for (pos, &(j, ch)) in filtered_chars.iter().enumerate() {
-                let x = 344 + pos as i32 % 5 * 121;
-                let y = 292 + pos as i32 / 5 * 141 - self.scroll;
-                if y + 128 <= CHAR_TOP || y >= 640 {
-                    continue;
-                }
-                p.panel(x, y, 108, 128, i == j);
-                let hit_h = (640 - y).min(128);
-                if hit_h > 0 {
-                    p.hit(x, y, 108, hit_h, Pick(j));
-                }
-                let ch_coat = s.coat_colors(&ch.id);
-                p.icon(ch, &ch.outfit, &self.wardrobe, &ch_coat, x + 54, y + 51, 85, 73);
-                p.text(-x - 54, y + 104, name(ch), 15, if i == j { RED } else { INK }, i == j);
-                if i == j {
-                    p.check(x + 93, y + 15)
-                }
-            }
-            p.cover(320, CHAR_TOP);
-            wardrobe::bar(p, 292, 616 - 292, self.scroll, max);
-        } else if self.page == PAGE_WARDROBE && dressable {
-            // 滚动的内容先画，再用标题栏盖住
-            let max = wardrobe::paint(
-                p,
-                c,
-                &self.wardrobe,
-                &self.sets,
-                s,
-                o,
-                self.slot,
-                self.head_group,
-                self.hovered_wardrobe,
-                &mut self.wardrobe_cards,
-                &mut self.scroll,
-            );
-            p.cover(320, wardrobe::TOP);
-            wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
-        } else if self.page == PAGE_ACTIONS {
-            let outline = (s.outline_width as f32, s.outline_rgb());
-            let coat = s.coat_colors(&c.id);
-            let (max, stage, cards) = actions::paint(
-                p,
-                c,
-                &self.wardrobe,
-                &self.moves,
-                &self.toys,
-                s,
-                o,
-                &coat,
-                outline,
-                self.hovered_move.as_deref(),
-                self.move_play.as_ref().map(MovePlay::id),
-                &mut self.scroll,
-            );
-            self.move_stage = stage;
-            self.move_cards = cards;
-            p.cover(320, actions::TOP);
-            wardrobe::bar(p, 148, 616 - 148, self.scroll, max);
-        }
         p.rect(0, 0, 960, 69, 0, EDGE);
         p.rect(0, 0, 960, 68, 0, WHITE);
         logo(p, 25, 16);
@@ -363,6 +299,118 @@ impl Studio {
         p.text(-921, 34, "×", 24, INK, false);
         p.hit(896, 8, 52, 52, Close);
         self.preview.paint_panel(p, s.follow_cursor);
+
+        self.canvas.save_right_top();
+        let hit_start = self.canvas.hits.len();
+        self.paint_right_pane(i, o, hit_start);
+        self.canvas.restore_right_top();
+
+        match self.popup {
+            Some(a) => wardrobe::popup(
+                &mut self.canvas,
+                &self.all[i],
+                &self.wardrobe,
+                &self.settings,
+                o,
+                a,
+                self.hsv,
+                (&self.typing, self.fresh),
+                self.color_edit.as_ref(),
+            ),
+            None => (),
+        }
+        self.preview.paint_zoom_overlay(&mut self.canvas);
+    }
+
+    fn paint_right_pane(&mut self, i: usize, o: &Outfit, hit_start: usize) {
+        let p = &mut self.canvas;
+        let s = &self.settings;
+        let c = &self.all[i];
+        self.move_stage = None;
+        self.move_cards.clear();
+        self.wardrobe_cards.clear();
+        let dressable = !matches!(c.look, Look::Picture(_));
+        let char_filter = active_category(s, &self.all);
+        let filtered_chars: Vec<(usize, &Character)> = self
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, ch)| char_filter.is_none_or(|cat| ch.category == cat))
+            .collect();
+        if self.page == PAGE_CHARACTERS {
+            let rows = filtered_chars.len().div_ceil(5) as i32;
+            let max = (292 + rows * 141 - 13 + 16 - 640).max(0);
+            self.scroll_max = Some(max);
+            self.scroll = self.scroll.clamp(0, max);
+            for (pos, &(j, ch)) in filtered_chars.iter().enumerate() {
+                let x = 344 + pos as i32 % 5 * 121;
+                let y = 292 + pos as i32 / 5 * 141 - self.scroll;
+                if y + 128 <= CHAR_TOP || y >= 640 {
+                    continue;
+                }
+                p.panel(x, y, 108, 128, i == j);
+                let hit_h = (640 - y).min(128);
+                if hit_h > 0 {
+                    p.hit(x, y, 108, hit_h, Pick(j));
+                }
+                let ch_coat = s.coat_colors(&ch.id);
+                p.icon(ch, &ch.outfit, &self.wardrobe, &ch_coat, x + 54, y + 51, 85, 73);
+                p.text(-x - 54, y + 104, name(ch), 15, if i == j { RED } else { INK }, i == j);
+                if i == j {
+                    p.check(x + 93, y + 15)
+                }
+            }
+            p.cover_from(320, 84, CHAR_TOP, hit_start);
+            wardrobe::bar(p, 292, 616 - 292, self.scroll, max);
+        } else if self.page == PAGE_WARDROBE && dressable {
+            // 滚动的内容先画，再用标题栏盖住
+            let max = wardrobe::paint(
+                p,
+                c,
+                &self.wardrobe,
+                &self.sets,
+                s,
+                o,
+                self.slot,
+                self.head_group,
+                self.hovered_wardrobe,
+                &mut self.wardrobe_cards,
+                &mut self.scroll,
+            );
+            self.scroll_max = Some(max);
+            p.cover_from(320, 84, wardrobe::TOP, hit_start);
+            wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
+        } else if self.page == PAGE_WARDROBE {
+            self.scroll_max = Some(0);
+            self.scroll = 0;
+        } else if self.page == PAGE_ACTIONS {
+            let outline = (s.outline_width as f32, s.outline_rgb());
+            let coat = s.coat_colors(&c.id);
+            let (max, stage, cards) = actions::paint(
+                p,
+                c,
+                &self.wardrobe,
+                &self.moves,
+                &self.toys,
+                s,
+                o,
+                &coat,
+                outline,
+                self.hovered_move.as_deref(),
+                self.move_play.as_ref().map(MovePlay::id),
+                &mut self.scroll,
+            );
+            self.scroll_max = Some(max);
+            self.move_stage = stage;
+            self.move_cards = cards;
+            p.cover_from(320, 84, actions::TOP, hit_start);
+            wardrobe::bar(p, 148, 616 - 148, self.scroll, max);
+        } else {
+            let max = overflow(&self.footprints);
+            self.scroll_max = Some(max);
+            self.scroll = self.scroll.clamp(0, max);
+        }
+
         p.text(344, 113, ["选择角色", "我的衣柜", "动作", "设置"][self.page], 23, INK, true);
         match self.page {
             PAGE_CHARACTERS => {
@@ -420,21 +468,6 @@ impl Studio {
                 self.numeric_edit.as_mut(),
             ),
         }
-        match self.popup {
-            Some(a) => wardrobe::popup(
-                p,
-                c,
-                &self.wardrobe,
-                s,
-                o,
-                a,
-                self.hsv,
-                (&self.typing, self.fresh),
-                self.color_edit.as_ref(),
-            ),
-            None => (),
-        }
-        self.preview.paint_zoom_overlay(p);
     }
 }
 pub fn logo(p: &mut Canvas, x: i32, y: i32) {

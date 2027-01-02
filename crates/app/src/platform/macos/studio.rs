@@ -1,8 +1,13 @@
-//! 设置窗口的 macOS 原生宿主（主线程 `NSWindow` + 双 `CALayer` 增量提交）。
+//! 设置窗口的 macOS 原生宿主（主线程 `NSWindow` + 四层独立 `CALayer` 增量提交）。
 //!
 //! 复用 `crates/app/src/studio/` 的全部角色分类、换装、毛色自定义、动作页、实时互动预览与快捷键录制；
+//! 左侧预览舞台独占顶层 `stage_layer`，与右侧滚动区 `right_layer`、动作卡片 `move_layer` 彻底隔离，
 //! 关闭窗口时立即释放 `Studio` 实例与 Metal 离屏 `Offscreen` 资源，不在后台占用显存或内存。
 use super::{autostart, bitmap, desktop, keymap, log, Result};
+use crate::studio::host_plan::{
+    self, fit_logical_size, FrameScheduler, LayerSlot, PatchDesc, ScrollBatch, ScrollController, ScrollPhase,
+    ScrollSample,
+};
 use crate::studio::{Action, Edit, Field, Key, Studio, NAME};
 use crate::update::UpdateInfo;
 use cat_core::math::P2;
@@ -13,7 +18,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSPasteboard,
+    NSApplication, NSBackingStoreType, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventPhase, NSPasteboard,
     NSPasteboardTypeString, NSResponder, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowDelegate,
     NSWindowStyleMask,
 };
@@ -24,7 +29,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 enum StudioEvent {
@@ -32,12 +37,26 @@ enum StudioEvent {
     MouseMove(i32, i32),
     MouseUp,
     MouseLeave,
-    Wheel(f64),
+    Wheel(ScrollSample),
     KeyDown { keycode: u16, flags: usize, chars: String, is_repeat: bool },
     ResignKey,
     BecomeKey,
     BackingChanged,
     Closed,
+}
+
+fn map_scroll_phase(phase: NSEventPhase) -> ScrollPhase {
+    if phase.contains(NSEventPhase::Began) || phase.contains(NSEventPhase::MayBegin) {
+        ScrollPhase::Began
+    } else if phase.contains(NSEventPhase::Ended) {
+        ScrollPhase::Ended
+    } else if phase.contains(NSEventPhase::Cancelled) {
+        ScrollPhase::Cancelled
+    } else if phase.contains(NSEventPhase::Changed) || phase.contains(NSEventPhase::Stationary) {
+        ScrollPhase::Changed
+    } else {
+        ScrollPhase::None
+    }
 }
 
 #[derive(Default)]
@@ -103,12 +122,13 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
-            let dy = if event.hasPreciseScrollingDeltas() {
-                event.scrollingDeltaY() / 24.0
-            } else {
-                event.scrollingDeltaY()
+            let sample = ScrollSample {
+                delta_y: event.scrollingDeltaY(),
+                precise: event.hasPreciseScrollingDeltas(),
+                phase: map_scroll_phase(event.phase()),
+                momentum: map_scroll_phase(event.momentumPhase()),
             };
-            self.ivars().events.borrow_mut().push_back(StudioEvent::Wheel(dy));
+            self.ivars().events.borrow_mut().push_back(StudioEvent::Wheel(sample));
         }
 
         #[unsafe(method(keyDown:))]
@@ -235,15 +255,6 @@ impl DeskPawStudioWindow {
     }
 }
 
-/// 按可见屏幕区域计算逻辑窗口宽高（点），保持 960:640 比例。
-fn fit_logical_size(visible: NSRect) -> (f64, f64) {
-    let max_w = (visible.size.width - 32.0).max(480.0);
-    let max_h = (visible.size.height - 32.0).max(320.0);
-    let w = 960.0_f64.min(max_w).min(max_h * 1.5).floor();
-    let h = (w * 2.0 / 3.0).round();
-    (w, h)
-}
-
 fn get_clipboard() -> Option<String> {
     let pb = NSPasteboard::generalPasteboard();
     let text = unsafe { pb.stringForType(NSPasteboardTypeString) }?;
@@ -264,19 +275,30 @@ fn open_gpu() -> Result<Offscreen> {
     Ok(gpu)
 }
 
+fn make_overlay_layer(full: CGRect, backing: f64, hidden: bool) -> Retained<CALayer> {
+    let layer = CALayer::new();
+    layer.setFrame(full);
+    layer.setContentsScale(backing);
+    layer.setHidden(hidden);
+    layer
+}
+
 struct Session {
     window: Retained<DeskPawStudioWindow>,
     view: Retained<DeskPawStudioView>,
     base_layer: Retained<CALayer>,
-    patch_layer: Retained<CALayer>,
+    right_layer: Retained<CALayer>,
+    move_layer: Retained<CALayer>,
+    stage_layer: Retained<CALayer>,
     events: Rc<RefCell<VecDeque<StudioEvent>>>,
     ui: Studio,
     size_pt: (f64, f64),
     backing: f64,
     start: Instant,
-    next_draw: Instant,
+    scheduler: FrameScheduler,
     dirty: bool,
-    wheel_acc: f64,
+    scroll: ScrollController,
+    mouse_down: bool,
     replaced_gpu: bool,
 }
 
@@ -291,7 +313,7 @@ impl Session {
     ) -> Result<Self> {
         let monitor = desktop::monitor_at(mtm, anchor).ok_or("找不到可用屏幕")?;
         let backing = monitor.backing.max(1.0);
-        let size_pt = fit_logical_size(monitor.visible);
+        let size_pt = fit_logical_size(monitor.visible.size.width, monitor.visible.size.height);
         let origin_x = (monitor.visible.origin.x + (monitor.visible.size.width - size_pt.0) * 0.5).round();
         let origin_y = (monitor.visible.origin.y + (monitor.visible.size.height - size_pt.1) * 0.5).round();
         let frame = NSRect::new(NSPoint::new(origin_x, origin_y), NSSize::new(size_pt.0, size_pt.1));
@@ -319,16 +341,14 @@ impl Session {
         root_layer.setMasksToBounds(true);
 
         let full = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(size_pt.0, size_pt.1));
-        let base_layer = CALayer::new();
-        base_layer.setFrame(full);
-        base_layer.setContentsScale(backing);
+        let base_layer = make_overlay_layer(full, backing, false);
+        let right_layer = make_overlay_layer(full, backing, true);
+        let move_layer = make_overlay_layer(full, backing, true);
+        let stage_layer = make_overlay_layer(full, backing, true);
         root_layer.addSublayer(&base_layer);
-
-        let patch_layer = CALayer::new();
-        patch_layer.setFrame(full);
-        patch_layer.setContentsScale(backing);
-        patch_layer.setHidden(true);
-        root_layer.addSublayer(&patch_layer);
+        root_layer.addSublayer(&right_layer);
+        root_layer.addSublayer(&move_layer);
+        root_layer.addSublayer(&stage_layer);
 
         view.setLayer(Some(&root_layer));
         view.setWantsLayer(true);
@@ -338,15 +358,18 @@ impl Session {
             window,
             view,
             base_layer,
-            patch_layer,
+            right_layer,
+            move_layer,
+            stage_layer,
             events,
             ui,
             size_pt,
             backing,
             start: Instant::now(),
-            next_draw: Instant::now(),
+            scheduler: FrameScheduler::new(),
             dirty: true,
-            wheel_acc: 0.0,
+            scroll: ScrollController::new(),
+            mouse_down: false,
             replaced_gpu: false,
         };
         session.draw_now()?;
@@ -404,14 +427,44 @@ impl Session {
         true
     }
 
+    fn apply_scroll_batch(&mut self, batch: &mut ScrollBatch, out: &mut Vec<Edit>) -> bool {
+        let pixels = std::mem::take(&mut batch.pixels);
+        let steps = std::mem::take(&mut batch.steps);
+        batch.active = false;
+        if pixels != 0 && self.ui.scroll_pixels(pixels) {
+            if !self.flush_edits(None, out) {
+                return false;
+            }
+            self.dirty = true;
+        }
+        if steps != 0 && self.ui.scroll_steps(steps) {
+            if !self.flush_edits(None, out) {
+                return false;
+            }
+            self.dirty = true;
+        }
+        true
+    }
+
     fn tick(&mut self, out: &mut Vec<Edit>) -> bool {
+        let now_elapsed = self.start.elapsed();
         let drained: Vec<StudioEvent> = self.events.borrow_mut().drain(..).collect();
+        let mut scroll_batch = ScrollBatch::default();
+
         for ev in drained {
+            if !matches!(ev, StudioEvent::Wheel(_))
+                && (scroll_batch.pixels != 0 || scroll_batch.steps != 0)
+                && !self.apply_scroll_batch(&mut scroll_batch, out)
+            {
+                return false;
+            }
             match ev {
                 StudioEvent::Closed => {
                     return false;
                 }
                 StudioEvent::ResignKey => {
+                    self.mouse_down = false;
+                    self.scroll.reset_pointer();
                     self.ui.cancel_record();
                     let e = self.ui.blur();
                     if !self.flush_edits(e, out) {
@@ -434,6 +487,8 @@ impl Session {
                     }
                 }
                 StudioEvent::MouseDown(x, y) => {
+                    self.mouse_down = true;
+                    self.scroll.reset_pointer();
                     let e = self.ui.input(x, y, true);
                     if !self.flush_edits(e, out) {
                         return false;
@@ -441,6 +496,9 @@ impl Session {
                     self.dirty = true;
                 }
                 StudioEvent::MouseMove(x, y) => {
+                    if self.scroll.should_suppress_hover(x, y, now_elapsed, self.mouse_down) {
+                        continue;
+                    }
                     let e = self.ui.input(x, y, false);
                     if !self.flush_edits(e, out) {
                         return false;
@@ -448,26 +506,27 @@ impl Session {
                     NSCursor::pointingHandCursor().set();
                 }
                 StudioEvent::MouseUp => {
+                    self.mouse_down = false;
+                    self.scroll.reset_pointer();
                     if self.ui.release() {
                         self.dirty = true;
                     }
                 }
                 StudioEvent::MouseLeave => {
+                    self.mouse_down = false;
+                    self.scroll.reset_pointer();
                     self.ui.leave();
                     NSCursor::arrowCursor().set();
                     self.dirty = true;
                 }
-                StudioEvent::Wheel(dy) => {
-                    self.wheel_acc += dy;
-                    let steps = self.wheel_acc.trunc() as i32;
-                    if steps != 0 {
-                        self.wheel_acc -= f64::from(steps);
-                        self.ui.wheel(-steps);
-                        if !self.flush_edits(None, out) {
-                            return false;
-                        }
-                        self.dirty = true;
-                    }
+                StudioEvent::Wheel(sample) => {
+                    self.scroll.push(
+                        sample,
+                        self.ui.is_pixel_scroll_page(),
+                        self.size_pt.1,
+                        now_elapsed,
+                        &mut scroll_batch,
+                    );
                 }
                 StudioEvent::KeyDown { keycode, flags, chars, is_repeat } => {
                     if self.ui.shortcuts.recording.is_some() {
@@ -577,15 +636,19 @@ impl Session {
             }
         }
 
+        if (scroll_batch.pixels != 0 || scroll_batch.steps != 0) && !self.apply_scroll_batch(&mut scroll_batch, out) {
+            return false;
+        }
+
         if self.window.isMiniaturized() {
+            self.scheduler.defer_to(now_elapsed + Duration::from_millis(250));
             self.ui.expose();
             return true;
         }
-        let now = Instant::now();
-        if !self.dirty && now < self.next_draw {
+        let draw_now = self.start.elapsed();
+        if !self.scheduler.should_draw(draw_now, self.dirty, self.ui.is_interacting(), self.ui.frame_interval()) {
             return true;
         }
-        self.next_draw = (self.next_draw + self.ui.frame_interval()).max(now);
         self.dirty = false;
 
         if let Err(e) = self.draw_now() {
@@ -600,32 +663,39 @@ impl Session {
         self.ui.resize(render_scale);
         let t = self.start.elapsed().as_secs_f32();
         let patches = self.ui.window_patches(t);
-        let full_w = (self.size_pt.0 * self.backing).round() as u32;
-        let full_h = (self.size_pt.1 * self.backing).round() as u32;
+        let items: Vec<(i32, i32, &tiny_skia::Pixmap)> = patches.iter().collect();
+        let descs: Vec<PatchDesc> =
+            items.iter().map(|&(x, y, f)| PatchDesc { x, y, w: f.width(), h: f.height() }).collect();
+        let plan = host_plan::plan_commit(&descs, self.size_pt, self.backing);
 
         bitmap::without_actions(|| {
-            for (x, y, frame) in patches.iter() {
+            for upd in &plan.updates {
+                let (_, _, frame) = items[upd.patch_index];
                 let Some(cg) = bitmap::rgba_to_cgimage(frame.data(), frame.width(), frame.height()) else {
                     continue;
                 };
-                if x == 0 && y == 0 && frame.width() + 2 >= full_w && frame.height() + 2 >= full_h {
-                    self.base_layer.setContentsScale(self.backing);
-                    self.base_layer.setFrame(CGRect::new(
-                        CGPoint::new(0.0, 0.0),
-                        CGSize::new(self.size_pt.0, self.size_pt.1),
-                    ));
-                    bitmap::set_layer_image(&self.base_layer, &cg);
-                    self.patch_layer.setHidden(true);
-                } else {
-                    let px = f64::from(x) / self.backing;
-                    let py = f64::from(y) / self.backing;
-                    let pw = f64::from(frame.width()) / self.backing;
-                    let ph = f64::from(frame.height()) / self.backing;
-                    self.patch_layer.setContentsScale(self.backing);
-                    self.patch_layer.setFrame(CGRect::new(CGPoint::new(px, py), CGSize::new(pw, ph)));
-                    bitmap::set_layer_image(&self.patch_layer, &cg);
-                    self.patch_layer.setHidden(false);
-                }
+                let layer = match upd.slot {
+                    LayerSlot::Base => &self.base_layer,
+                    LayerSlot::Right => &self.right_layer,
+                    LayerSlot::Move => &self.move_layer,
+                    LayerSlot::Stage => &self.stage_layer,
+                };
+                layer.setContentsScale(self.backing);
+                layer.setFrame(CGRect::new(
+                    CGPoint::new(upd.rect.x, upd.rect.y),
+                    CGSize::new(upd.rect.w, upd.rect.h),
+                ));
+                bitmap::set_layer_image(layer, &cg);
+                layer.setHidden(false);
+            }
+            if plan.hide_right {
+                self.right_layer.setHidden(true);
+            }
+            if plan.hide_move {
+                self.move_layer.setHidden(true);
+            }
+            if plan.hide_stage {
+                self.stage_layer.setHidden(true);
             }
         });
 
@@ -682,6 +752,7 @@ impl Host {
 
     pub fn jump(&mut self, page: usize, out: &mut Vec<Edit>) {
         if let Some(session) = &mut self.session {
+            session.scroll.reset_scroll();
             let edit = session.ui.jump_to(page);
             if !session.flush_edits(edit, out) {
                 self.session = None;
