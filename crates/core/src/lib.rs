@@ -7,6 +7,8 @@
 //! 坐标统一为 y 向上。
 
 mod act;
+mod activity;
+pub use activity::{Fullscreen, InputActivity};
 pub mod biped;
 mod character;
 mod follower;

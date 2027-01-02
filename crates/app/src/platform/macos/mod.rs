@@ -370,6 +370,27 @@ fn stop_app(mtm: MainThreadMarker) {
     }
 }
 
+/// 在后台线程用访达打开程序所在文件夹并选中 `.app`（或裸可执行文件），不阻塞主循环动画。
+fn reveal_in_finder() {
+    let Ok(current) = exe() else {
+        log("无法定位当前程序路径，未打开访达");
+        return;
+    };
+    let target = cat_update::bundle::bundle_root(&current).unwrap_or(current);
+    let _ = std::thread::Builder::new().name("reveal-finder".into()).spawn(move || {
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(&target)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if !status.is_ok_and(|s| s.success()) {
+            log(&format!("访达未能打开路径：{}", target.display()));
+        }
+    });
+}
+
 fn ready_to_restart(store: &Store) -> bool {
     if let Err(e) = store.flush() {
         log(&format!("设置未保存，暂缓重启更新：{:?}", e.kind()));
@@ -676,6 +697,10 @@ impl DeskPawController {
             }
             if action == CheckUpdate {
                 check_update = true;
+                continue;
+            }
+            if action == OpenFolder {
+                reveal_in_finder();
                 continue;
             }
             if let TryIdleMove(idx) = action {

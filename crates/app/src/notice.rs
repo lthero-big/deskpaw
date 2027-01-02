@@ -1,4 +1,4 @@
-//! 内容提醒和截图共用绘制入口。只在有提醒时加载字体。
+//! 内容更新、解压提醒和截图共用绘制入口。只在有提醒时加载字体。
 use crate::pet_menu::{rgb_paint, rounded_rect, ACCENT, EDGE, INK, MUTED, WHITE};
 use crate::update::ContentStatus as C;
 use cat_effects::FontSet;
@@ -11,6 +11,14 @@ impl Painter {
         Ok(Self(crate::fonts::ui_font(false)?, crate::fonts::ui_font(true)?))
     }
     pub fn draw(&self, k: f32, c: &C, offer: Option<&Offer>) -> Pixmap {
+        self.card(k, Some((c, offer)))
+    }
+
+    pub fn temporary(&self, k: f32) -> Pixmap {
+        self.card(k, None)
+    }
+
+    fn card(&self, k: f32, content: Option<(&C, Option<&Offer>)>) -> Pixmap {
         let mut p = Pixmap::new((384. * k).round() as u32, (278. * k).round() as u32).unwrap();
         let ts = Transform::from_scale(k, k);
         let rect = |p: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32| {
@@ -35,6 +43,20 @@ impl Painter {
         for (x, y, r) in crate::studio::PAW {
             rect(&mut p, (28 + x - r) as f32, (26 + y - r) as f32, (2 * r) as f32, (2 * r) as f32, r as f32, WHITE);
         }
+        let Some((c, offer)) = content else {
+            text(&mut p, 76., 44., "请先解压 DeskPaw", 18., INK, true, 1., 280.);
+            for (i, line) in [
+                "程序正在临时文件夹中运行。",
+                "系统清理时，更新和内容包可能会丢失。",
+                "请先退出，把压缩包解压到固定文件夹，",
+                "再从那里打开。你的设置会保留。",
+            ].iter().enumerate() {
+                text(&mut p, 28., 90. + 28. * i as f32, line, 15., INK, false, 1., 328.);
+            }
+            rect(&mut p, 28., 214., 328., 36., 11., ACCENT);
+            text(&mut p, 192., 232., "知道了", 14., WHITE, true, 0., 310.);
+            return p;
+        };
         let (title, secondary, primary) = match c {
             C::Available(_) => ("DeskPaw 有新内容", "以后再说", "更新"),
             C::Downloading(_) => ("正在下载新内容", "后台下载", "取消"),
@@ -96,5 +118,23 @@ impl Painter {
             text(&mut p, 277., 232., primary, 14., WHITE, true, 0., 150.);
         }
         p
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn temporary_notice() {
+    let dir = std::env::var_os("BUTTON_SHOTS");
+    let painter = match Painter::new() {
+        Ok(painter) => painter,
+        Err(e) if e.contains("字体") && dir.is_none() => return,
+        Err(e) => panic!("{e}"),
+    };
+    for z in [100, 150] {
+        let image = painter.temporary(z as f32 / 100.);
+        assert_eq!((image.width(), image.height()), (384 * z / 100, 278 * z / 100));
+        if let Some(dir) = &dir {
+            crate::studio::save_pixmap_png(&image, std::path::PathBuf::from(dir).join(format!("temporary-{z}.png")));
+        }
     }
 }

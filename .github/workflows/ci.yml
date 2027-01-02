@@ -88,14 +88,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  windows:
+  windows-build:
     runs-on: windows-latest
-    timeout-minutes: 40
-    env:
-      DESKPAW_SHOTS: ${{ github.workspace }}\shots
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
       - run: cargo build --release --workspace --locked
       - name: Check exe resources
         shell: powershell
@@ -128,16 +128,90 @@ jobs:
           $icon.Dispose()
           Write-Host "Icon=${w}x${h} opaque_pixels=$opaque"
           if ($opaque -lt 50) { throw "Icon looks blank: opaque_pixels=$opaque" }
-      - run: cargo test --release --workspace --locked
+      - name: Verify all cat-render integration tests are scheduled
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = @('culling.rs', 'render.rs', 'render_outfits.rs')
+          $actual = @(Get-ChildItem -File crates/render/tests/*.rs | Select-Object -ExpandProperty Name | Sort-Object)
+          if (($actual -join ',') -ne ($expected -join ',')) {
+            throw "cat-render integration tests mismatch: actual=[$($actual -join ', ')] expected=[$($expected -join ', ')]. Update .github/workflows/ci.yml."
+          }
+      - name: Run fast workspace tests
+        run: cargo test --release --locked --workspace --exclude cat-cursor --exclude cat-render
       - name: Package
         run: |
-          New-Item -ItemType Directory dist, shots | Out-Null
+          New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/deskpaw.exe, trial/*.cmd, trial/*.txt dist
       - uses: actions/upload-artifact@v4
         with:
           name: deskpaw-windows
           path: dist
           retention-days: 30
+
+  windows-app-tests:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: 'false'
+      - name: Run app crate tests
+        run: cargo test --release --locked -p cat-cursor
+
+  windows-render:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: 'false'
+      - name: Run render core tests
+        run: cargo test --release --locked -p cat-render --lib --bins --test render
+      - name: Run render doc-tests
+        run: cargo test --release --locked -p cat-render --doc
+
+  windows-render-outfits:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: 'false'
+      - name: Run render outfit tests
+        run: cargo test --release --locked -p cat-render --test render_outfits
+
+  windows-culling:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: 'false'
+      - name: Run render culling tests
+        run: cargo test --release --locked -p cat-render --test culling
+
+  windows-desktop:
+    runs-on: windows-latest
+    timeout-minutes: 22
+    env:
+      DESKPAW_SHOTS: ${{ github.workspace }}\shots
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: 'false'
+      - name: Prepare screenshots directory
+        run: New-Item -ItemType Directory -Force shots | Out-Null
       - name: Desktop test
         run: cargo test --release --locked -p cat-cursor --test desktop -- --ignored --nocapture --exact works_on_a_real_desktop
       - name: Show log
@@ -151,6 +225,46 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - windows-build
+      - windows-app-tests
+      - windows-render
+      - windows-render-outfits
+      - windows-culling
+      - windows-desktop
+    if: always()
+    steps:
+      - name: Verify all Windows jobs succeeded
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          expected = [
+              "windows-build",
+              "windows-app-tests",
+              "windows-render",
+              "windows-render-outfits",
+              "windows-culling",
+              "windows-desktop",
+          ]
+          bad = []
+          for name in expected:
+              result = needs.get(name, {}).get("result")
+              print(f"{name}: {result}")
+              if result != "success":
+                  bad.append(f"{name}={result}")
+          if bad:
+              print("Windows check failed:", ", ".join(bad), file=sys.stderr)
+              sys.exit(1)
+          PY
+
   macos:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -162,6 +276,8 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo check --workspace --all-targets --locked
       - name: Run workspace tests
+        env:
+          MACOS_SETTINGS_SHOTS: ${{ github.workspace }}/dist/settings-shots
         run: cargo test --workspace --locked
       - name: Build release binary
         env:
@@ -180,6 +296,7 @@ jobs:
           path: |
             dist/dmg-install-window-preview.png
             dist/move-to-applications-prompt-preview.png
+            dist/settings-shots/*.png
           retention-days: 7
 
   # 用一次性密钥编译两个版本，在真实桌面上走完升级、换回和内容包热更新，并生成试玩包

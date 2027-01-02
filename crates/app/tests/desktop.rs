@@ -74,7 +74,7 @@ impl Backdrop {
                 0,
                 0,
                 size.0,
-                size.1,
+                size.1 - 1, // 默认留一行像素，只有全屏测试才铺满屏幕。
                 None,
                 None,
                 Some(instance),
@@ -509,7 +509,7 @@ impl Drop for Cleanup {
     }
 }
 
-fn check(display: &str, own: &[[u8; 4]]) {
+fn check(display: &str, own: &[[u8; 4]], backdrop: HWND) {
     let foreground = unsafe { GetForegroundWindow() };
     unsafe { SetCursorPos(200, 200) }.unwrap();
     let launched = Instant::now();
@@ -566,6 +566,26 @@ fn check(display: &str, own: &[[u8; 4]]) {
     let dot = arrow();
     unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.unwrap();
     wait_for("重新加载指针后再次替换", 5, || arrow() == dot);
+
+    // 用刚刚接收点击的无边框窗口模拟全屏，验证恢复和手动关闭的优先级。
+    let resize = |full: bool| unsafe {
+        let w = GetSystemMetrics(SM_CXSCREEN);
+        let h = GetSystemMetrics(SM_CYSCREEN) - i32::from(!full);
+        SetWindowPos(backdrop, None, 0, 0, w, h, SWP_NOZORDER).unwrap();
+    };
+    resize(true);
+    wait_for("全屏隐藏并还原箭头", 3, || overlay().is_none() && arrow() == own);
+    resize(false);
+    wait_for("退出全屏后恢复", 3, || overlay().is_some() && arrow() == dot);
+    resize(true);
+    wait_for("再次全屏", 3, || overlay().is_none() && arrow() == own);
+    press_hotkey();
+    pump(Duration::from_millis(300));
+    resize(false);
+    pump(Duration::from_millis(1100));
+    assert!(overlay().is_none() && arrow() == own, "退出全屏覆盖了手动关闭");
+    press_hotkey();
+    wait_for("重新启用", 3, || overlay().is_some() && arrow() == dot);
 
     // 快捷键
     press_hotkey();
@@ -790,7 +810,8 @@ fn custom_hotkeys(own: &[[u8; 4]]) {
     click_studio(704, 34);
     wait_for("快捷键设置页", 60, || differs(&studio_page("keys-top"), &first) > 10);
     let top = studio_page("keys-top");
-    let down = WPARAM(((-120 * 21i32) << 16) as u32 as usize);
+    // 将快捷键标题滚到首行，让两次 (620, 218) 都命中「显示 / 隐藏宠物」。
+    let down = WPARAM(((-120 * 23i32) << 16) as u32 as usize);
     unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
     wait_for("快捷键分组", 60, || differs(&studio_page("keys-group"), &top) > 2);
     let group = studio_page("keys-group");
@@ -1926,6 +1947,18 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     let mut child = run.start();
     let pid = child.id();
     wait_for("内容包测试启动", 30, || overlay().is_some() && arrow() != own);
+    // The test executable lives under the real temporary directory. Closing its
+    // unpack notice must not dismiss a later content offer or exit the pet.
+    let unpack = || unsafe { FindWindowW(w!("DeskPawUnpack"), None) }
+        .ok().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool());
+    wait_for("临时目录解压提示", 15, || unpack().is_some());
+    let hwnd = unpack().unwrap();
+    let bounds = rect(hwnd);
+    let x = (bounds.right - bounds.left) / 2;
+    let y = (bounds.bottom - bounds.top) * 232 / 278;
+    unsafe { PostMessageW(Some(hwnd), WM_LBUTTONUP, WPARAM(0), LPARAM(((y << 16) | x) as isize)) }.unwrap();
+    wait_for("关闭解压提示", 5, || unpack().is_none());
+    assert_running(&mut child);
     open_studio();
     let initial = wait_studio_shown(&mut child, 1, "content-open");
     // 切到设置页并滚到底部「更新」一栏（角色/换装/动作/设置 四个顶栏标签，设置在 x=704）
@@ -1941,6 +1974,7 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     let notice =
         || unsafe { FindWindowW(w!("DeskPawNotice"), None) }.ok().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool());
     wait_for("显示新内容提醒", 60, || notice().is_some());
+    assert!(unpack().is_none());
     assert!(!run.root.join("app/deskpaw.content/a.pack").exists());
     let card = notice().unwrap();
     Shot::take(card, "content-offer");
@@ -2190,8 +2224,8 @@ fn works_on_a_real_desktop() {
     takes_over_from_legacy_instance(&own);
     plays_back_and_logs(&own);
     footprint_cost(&own);
-    check("wgpu", &own);
-    check("layered", &own);
+    check("wgpu", &own, backdrop.0);
+    check("layered", &own, backdrop.0);
     maid_set_startup(&own);
     settings_window(&own);
     for display in ["wgpu", "layered"] {

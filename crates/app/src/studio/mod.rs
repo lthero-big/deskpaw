@@ -124,6 +124,8 @@ pub enum Field {
     Audio,
     ClickSound,
     Keys,
+    Aside,
+    Fullscreen,
     Speed,
     Tracks,
     TrackTime,
@@ -178,6 +180,7 @@ pub enum Action {
     Step(Field, i32),
     Limit(usize),
     CheckUpdate,
+    OpenFolder,
     InstallUpdate,
     ContentAction,
     ToyPick(usize),
@@ -220,7 +223,7 @@ impl Action {
             // Pick 重建场景，毛色及描边由 Scene::apply 单独同步。
             Record(_) | Bind(..) | Page(_) | Pick(_) | CategoryFilter(_) | CoatTab(_) | CoatColor(..)
             | CoatPalette(_) | CoatReset | SelectIdleMove(_) | ToggleIdleMove(_) | TryIdleMove(_) | Follow(_)
-            | Toggle(_) | Slide(_) | EditNumber(_) | SetNumber(_) | Step(..) | Limit(_) | CheckUpdate
+            | Toggle(_) | Slide(_) | EditNumber(_) | SetNumber(_) | Step(..) | Limit(_) | CheckUpdate | OpenFolder
             | ContentAction | InstallUpdate | ToyPick(_) | TrackPick(_) | Tab(_) | HeadGroup(_) | Palette(..) | OutlineColorPick(_)
             | OutlinePalette | Shade | Hue | FocusColorInput | CopyColor | Save | ConfirmSave(_) | Delete(_)
             | ConfirmDelete(_) | Cancel | Hold | Preview(_) | Close => false,
@@ -291,6 +294,8 @@ pub fn edit(s: &mut Settings, cat: CatalogView<'_>, a: Action, value: f64, seed:
         Toggle(Nap) => s.naps = !s.naps,
         Toggle(Audio) => s.sounds = !s.sounds,
         Toggle(Keys) => s.keyboard_interact = !s.keyboard_interact,
+        Toggle(Aside) => s.step_aside = !s.step_aside,
+        Toggle(Fullscreen) => s.hide_fullscreen = !s.hide_fullscreen,
         Slide(f) if input::numeric_spec(f).is_some() => {
             let allowed = match f {
                 Volume => s.sounds,
@@ -484,6 +489,8 @@ pub struct Studio {
     clipboard_out: Option<String>,
     /// 单次交互产生多条修改时（例如失焦提交数值同时点击其他控件），按顺序排队的后续修改。
     queued: VecDeque<Edit>,
+    /// 是否按 macOS 设置页排版（隐藏仅 Windows 生效项，默认跟随目标平台）。
+    macos_layout: bool,
     canvas: Canvas,
     dirty: bool,
     /// 仅右侧内容区因滚动需要局部重绘（左侧实时预览与顶部导航栏保持原位，不整窗重画）。
@@ -538,6 +545,7 @@ impl Studio {
             color_edit: None,
             clipboard_out: None,
             queued: VecDeque::new(),
+            macos_layout: cfg!(target_os = "macos"),
             canvas: Canvas::new(scale, gpu)?,
             dirty: true,
             scroll_only: false,
@@ -558,6 +566,12 @@ impl Studio {
         } else {
             std::time::Duration::from_millis(33)
         }
+    }
+    #[cfg(test)]
+    pub fn set_macos_layout(&mut self, on: bool) {
+        self.macos_layout = on;
+        self.scroll_max = None;
+        self.dirty = true;
     }
     /// 放大预览弹层是否已打开。
     #[cfg(test)]
@@ -829,7 +843,7 @@ impl Studio {
         match self.page {
             PAGE_CHARACTERS | PAGE_WARDROBE | PAGE_ACTIONS => self.scroll_pixels(delta.saturating_mul(48)),
             PAGE_SETTINGS => {
-                let max = pages::overflow(&self.footprints);
+                let max = pages::overflow_for(&self.footprints, self.macos_layout);
                 let next = (self.scroll + delta).clamp(0, max);
                 self.apply_scroll_target(next)
             }
@@ -941,8 +955,8 @@ impl Studio {
         if self.page != PAGE_SETTINGS {
             return;
         }
-        let Some(row) = pages::field_row(field, &self.footprints) else { return };
-        let max = pages::overflow(&self.footprints);
+        let Some(row) = pages::field_row_for(field, &self.footprints, self.macos_layout) else { return };
+        let max = pages::overflow_for(&self.footprints, self.macos_layout);
         if row < self.scroll {
             self.scroll = row.clamp(0, max);
         } else if row >= self.scroll + 10 {
@@ -1315,7 +1329,13 @@ impl Studio {
                     let current = edit.field;
                     let committed = self.commit_numeric();
                     let c = &self.all[selected(&self.settings, &self.all)];
-                    let fields = pages::numeric_fields(c, &self.settings, &self.update, &self.footprints);
+                    let fields = pages::numeric_fields_for(
+                        c,
+                        &self.settings,
+                        &self.update,
+                        &self.footprints,
+                        self.macos_layout,
+                    );
                     if let Some(pos) = fields.iter().position(|&f| f == current) {
                         let len = fields.len();
                         let next = if shift { (pos + len - 1) % len } else { (pos + 1) % len };
@@ -1794,6 +1814,7 @@ mod tests {
         apply(Slide(Opacity), -1.);
         apply(Slide(OutlineWidth), 0.75);
         apply(OutlineColorPick(Some(0x7ab8e8)), 0.);
+        apply(Toggle(Audio), 0.);
         apply(Slide(Volume), 0.);
         apply(Toggle(ClickSound), 0.);
         apply(Toggle(Audio), 0.);
@@ -2423,12 +2444,146 @@ mod tests {
             ui.scroll = step;
             ui.dirty = true;
             ui.frame(0.6);
-            assert!(!ui
-                .canvas
-                .hits
-                .iter()
-                .any(|(_, a)| matches!(a, Toggle(Bat | IdleMoves) | ToyPick(_))));
+            assert!(!ui.canvas.hits.iter().any(|(_, a)| matches!(a, Toggle(Bat | IdleMoves) | ToyPick(_))));
         }
+    }
+    #[test]
+    fn check_update_button() {
+        use crate::update::{ContentStatus, Status, UpdateInfo};
+        let _alone = alone();
+        for z in [100, 150] {
+            let Some(mut ui) = studio(z, "marmalade") else { return };
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(100);
+            let mut center = None;
+            for (name, software, content) in [
+                ("enabled", Status::UpToDate, ContentStatus::UpToDate),
+                ("disabled", Status::Checking, ContentStatus::Checking),
+                ("software", Status::Downloading(cat_update::Version(1, 1, 0)), ContentStatus::Idle),
+                ("content", Status::UpToDate, ContentStatus::Downloading(50)),
+            ] {
+                ui.update_info(UpdateInfo { software, content, content_version: cat_update::content::BUILTIN });
+                let (_, _, frame) = ui.frame(0.6);
+                if let Some(dir) = std::env::var_os("BUTTON_SHOTS") {
+                    save_pixmap_png(frame, std::path::PathBuf::from(dir).join(format!("{name}-{z}.png")));
+                }
+                let hits = &ui.canvas.hits;
+                if name == "enabled" {
+                    let (r, _) = hits.iter().find(|(_, a)| *a == CheckUpdate).unwrap();
+                    assert_eq!((r.x, r.w, r.h), (804, 112, 34));
+                    center = Some(r.y + 17);
+                    assert!(r.y >= 150 && r.y + r.h <= 610);
+                }
+                let y = center.unwrap();
+                let (folder, _) = hits.iter().find(|(_, a)| *a == OpenFolder).unwrap();
+                assert_eq!((folder.y, folder.h), (y - 17, 34));
+                assert!(folder.x + folder.w < 804);
+                assert!(matches!(ui.canvas.hits.iter().rev().find(|(r, _)| r.contains(720, y)), Some((_, OpenFolder))));
+                for (x, dy) in [(803, 0), (804, 0), (915, 0), (916, 0), (860, -18), (860, -17), (860, 16), (860, 17)] {
+                    let inside = (804..916).contains(&x) && (-17..17).contains(&dy);
+                    let hit = hits.iter().any(|(r, a)| *a == CheckUpdate && r.contains(x, y + dy));
+                    assert_eq!(hit, inside && name == "enabled");
+                }
+                assert!(matches!(press(&mut ui, OpenFolder), Some((OpenFolder, _, _))));
+            }
+        }
+    }
+
+    #[test]
+    fn activity_controls() {
+        let _alone = alone();
+        for z in [100, 150] {
+            let Some(mut ui) = studio(z, "marmalade") else { return };
+            // 显式以 Windows 排版验证「打字时让到一边」与「全屏时自动隐藏」开关
+            ui.set_macos_layout(false);
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(9);
+            let (_, _, frame) = ui.frame(0.6);
+            if let Some(dir) = std::env::var_os("ACTIVITY_SHOTS") {
+                save_pixmap_png(frame, std::path::PathBuf::from(dir).join(format!("activity-{z}.png")));
+            }
+            press(&mut ui, Toggle(Aside));
+            press(&mut ui, Toggle(Fullscreen));
+            assert!(ui.settings.step_aside && !ui.settings.hide_fullscreen);
+            press(&mut ui, Toggle(Keys));
+            assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Aside)));
+        }
+    }
+
+    /// 验证 macOS 设置页隐藏仅 Windows 生效的两项开关后，排版、滚动范围、点击命中、音效默认关闭与更新区按钮均正确。
+    #[test]
+    fn macos_settings_hides_windows_only_toggles_and_keeps_layout_aligned() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        ui.set_macos_layout(true);
+        assert!(!ui.settings.sounds, "音效默认应为关闭");
+        assert_eq!(
+            pages::overflow_for(&ui.footprints, true),
+            pages::overflow_for(&ui.footprints, false) - 2,
+            "macOS 隐藏两行设置后滚动上限应精确减少 2 行"
+        );
+        assert!(pages::field_row_for(Aside, &ui.footprints, true).is_none());
+        assert!(pages::field_row_for(Fullscreen, &ui.footprints, true).is_none());
+        let keys_row = pages::field_row_for(Keys, &ui.footprints, true).unwrap();
+        let sleep_row = pages::field_row_for(SleepWait, &ui.footprints, true).unwrap();
+        assert_eq!(sleep_row, keys_row + 1, "隐藏后「睡醒后多久追光标」应紧接「键盘互动」，无空行");
+
+        press(&mut ui, Page(PAGE_SETTINGS));
+        ui.update_info(crate::update::UpdateInfo {
+            software: crate::update::Status::UpToDate,
+            content: crate::update::ContentStatus::UpToDate,
+            content_version: cat_update::content::BUILTIN,
+        });
+
+        let max = pages::overflow_for(&ui.footprints, true);
+        for step in 0..=max {
+            ui.scroll = step;
+            ui.dirty = true;
+            let _ = ui.frame(0.6);
+            assert!(
+                !ui.canvas.hits.iter().any(|(_, a)| matches!(a, Toggle(Aside | Fullscreen))),
+                "scroll={step} macOS 设置页不得出现未实现的开关命中区"
+            );
+            for (r, _) in &ui.canvas.hits {
+                assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= 960 && r.y + r.h <= 640);
+            }
+        }
+
+        // 滚动到行为/声音区域：验证紧邻排版、音效默认关与点击命中，并在指定环境变量时保存截图
+        let behavior_scroll = (keys_row - 1).clamp(0, max);
+        ui.scroll = behavior_scroll;
+        ui.dirty = true;
+        let (_, _, behavior_frame) = ui.frame(0.6);
+        if let Some(dir) = std::env::var_os("MACOS_SETTINGS_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            save_pixmap_png(behavior_frame, dir.join("macos-settings-behavior.png"));
+        }
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Keys)));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == EditNumber(SleepWait)));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Audio)));
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Slide(Volume)));
+        press(&mut ui, Toggle(Audio));
+        assert!(ui.settings.sounds);
+        press(&mut ui, Toggle(Audio));
+        assert!(!ui.settings.sounds);
+
+        // 滚动到底部「启动 / 更新」区域：验证「打开所在文件夹」与新版「检查更新」按钮位置、点击响应及截图
+        ui.wheel(100);
+        assert_eq!(ui.scroll, max);
+        let (_, _, update_frame) = ui.frame(0.6);
+        if let Some(dir) = std::env::var_os("MACOS_SETTINGS_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            save_pixmap_png(update_frame, dir.join("macos-settings-update.png"));
+        }
+        let (folder_rect, _) = ui.canvas.hits.iter().find(|(_, a)| *a == OpenFolder).unwrap();
+        let (check_rect, _) = ui.canvas.hits.iter().find(|(_, a)| *a == CheckUpdate).unwrap();
+        assert_eq!((folder_rect.x, folder_rect.w, folder_rect.h), (648, 144, 34));
+        assert_eq!((check_rect.x, check_rect.w, check_rect.h), (804, 112, 34));
+        assert_eq!(folder_rect.y, check_rect.y);
+        assert!(matches!(press(&mut ui, OpenFolder), Some((OpenFolder, _, _))));
+        assert!(matches!(press(&mut ui, CheckUpdate), Some((CheckUpdate, _, _))));
     }
     /// 脚印与设置项单击生效，更新状态决定按钮能否点击。
     #[test]
@@ -2661,6 +2816,7 @@ mod tests {
     fn numeric_input_controls() {
         let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
+        ui.settings.sounds = true;
         press(&mut ui, Page(PAGE_SETTINGS));
         assert!(!ui.settings.keyboard_interact);
         let type_str = |ui: &mut Studio, s: &str| {
@@ -2909,6 +3065,50 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn desktop_settings_click_targets() {
+        use crate::update::{ContentStatus, Status, UpdateInfo};
+        let _alone = alone();
+        for z in [100, 150] {
+            let Some(mut ui) = studio(z, "marmalade") else { return };
+            let hit = |ui: &Studio, x, y| {
+                ui.canvas.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a)
+            };
+            assert_eq!(hit(&ui, 704, 34), Some(Page(PAGE_SETTINGS)));
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.update_info(UpdateInfo {
+                software: Status::UpToDate,
+                content: ContentStatus::UpToDate,
+                content_version: cat_update::content::BUILTIN,
+            });
+            ui.frame(0.6);
+            for x in [565, 807] {
+                assert_eq!(hit(&ui, x, 218), Some(Slide(Size)));
+            }
+            // 与 desktop.rs 的 custom_hotkeys 一致，第一次组合键冲突后再录制 F8。
+            let conflict = cat_settings::Hotkey { mods: 7, vk: b'2' };
+            let f8 = cat_settings::Hotkey { mods: 0, vk: 119 };
+            ui.settings.hotkeys[2] = Some(conflict);
+            ui.wheel(23);
+            for key in [conflict, f8] {
+                ui.frame(0.6);
+                assert_eq!(hit(&ui, 620, 218), Some(Record(0)));
+                ui.input(620, 218, true);
+                ui.release();
+                assert_eq!(ui.shortcuts.recording, Some(0));
+                let action = ui.record_key(key).map(|edit| edit.0);
+                assert_eq!(action, (key == f8).then_some(Bind(0, Some(f8))));
+            }
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(40);
+            ui.frame(0.6);
+            assert_eq!(hit(&ui, 890, 218), Some(Toggle(Autostart)));
+            assert_eq!(hit(&ui, 890, 264), Some(Toggle(Startup)));
+            assert_eq!(hit(&ui, 888, 310), Some(CheckUpdate));
+            assert_eq!(hit(&ui, 922, 34), Some(Close));
+        }
+    }
+
     #[test]
     fn shortcut_recording() {
         use cat_settings::{DEFAULT_KEYS, Hotkey};
@@ -3181,8 +3381,9 @@ mod tests {
             };
             click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(13);
+            ui.wheel(pages::field_row_for(Audio, &ui.footprints, ui.macos_layout).unwrap() - 5 - ui.scroll);
             shot(&mut ui, "11-sound");
+            press(&mut ui, Toggle(Audio));
             click(&mut ui, 890, 402);
             assert!(!ui.settings.sounds);
             click(&mut ui, 790, 448);

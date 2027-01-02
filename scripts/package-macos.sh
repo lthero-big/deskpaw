@@ -12,7 +12,7 @@ fi
 
 BIN_PATH=$1
 OUT_DIR=$2
-VERSION=${3:-1.0.1}
+VERSION=${3:-1.0.2}
 
 if [ ! -x "$BIN_PATH" ]; then
     echo "Binary not found or not executable: $BIN_PATH" >&2

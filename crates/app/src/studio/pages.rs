@@ -21,6 +21,8 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
             (Tracks, "脚印"),
             (TrackTime, "脚印保留时间"),
             (Keys, "键盘互动"),
+            (Aside, "打字时让到一边"),
+            (Fullscreen, "全屏时自动隐藏"),
             (SleepWait, "睡醒后多久追光标"),
             (FallWait, "晕倒醒来后多久追光标"),
             (Chase, "醒后追光标速度"),
@@ -54,12 +56,26 @@ fn row_span(f: Field, footprints: &cat_core::FootprintLibrary) -> i32 {
         _ => 1,
     }
 }
-pub fn overflow(footprints: &cat_core::FootprintLibrary) -> i32 {
+/// 当前平台是否在设置页显示该项；macOS 暂未实现「打字时让到一边」与「全屏时自动隐藏」，避免留下无效开关。
+pub fn field_visible_for(f: Field, macos: bool) -> bool {
+    !(macos && matches!(f, Aside | Fullscreen))
+}
+pub fn overflow_for(footprints: &cat_core::FootprintLibrary, macos: bool) -> i32 {
     let total: i32 = GROUPS
         .iter()
-        .map(|(_, rows)| 1 + rows.iter().map(|(f, _)| row_span(*f, footprints)).sum::<i32>())
+        .map(|(_, rows)| {
+            1 + rows
+                .iter()
+                .filter(|&&(f, _)| field_visible_for(f, macos))
+                .map(|(f, _)| row_span(*f, footprints))
+                .sum::<i32>()
+        })
         .sum();
     (total - 10).max(0)
+}
+#[cfg(test)]
+pub fn overflow(footprints: &cat_core::FootprintLibrary) -> i32 {
+    overflow_for(footprints, cfg!(target_os = "macos"))
 }
 pub fn field_enabled(
     f: Field,
@@ -73,6 +89,7 @@ pub fn field_enabled(
         AutoUpdate => info.enabled(),
         AutoContent => info.enabled() && s.auto_update,
         Dot => s.hide_pointer,
+        Aside => s.follow_cursor && !s.keyboard_interact,
         TrackTime => s.track != cat_settings::Track::Off && footprints.has_surface(s.track.as_str()),
         Volume | ClickSound => s.sounds,
         OutlineWidth => dressable,
@@ -81,11 +98,17 @@ pub fn field_enabled(
     }
 }
 /// 返回设置项在列表中的逻辑行号，用于 Tab 跳转时自动滚动到可见范围。
-pub fn field_row(target: Field, footprints: &cat_core::FootprintLibrary) -> Option<i32> {
+pub fn field_row_for(target: Field, footprints: &cat_core::FootprintLibrary, macos: bool) -> Option<i32> {
+    if !field_visible_for(target, macos) {
+        return None;
+    }
     let mut row = 0;
     for &(_, fields) in GROUPS {
         row += 1;
         for &(f, _) in fields {
+            if !field_visible_for(f, macos) {
+                continue;
+            }
             if f == target {
                 return Some(row);
             }
@@ -94,17 +117,24 @@ pub fn field_row(target: Field, footprints: &cat_core::FootprintLibrary) -> Opti
     }
     None
 }
+#[cfg(test)]
+pub fn field_row(target: Field, footprints: &cat_core::FootprintLibrary) -> Option<i32> {
+    field_row_for(target, footprints, cfg!(target_os = "macos"))
+}
 /// 按界面显示顺序返回所有当前可用的数值输入项（滑动条与步进器）。
-pub fn numeric_fields(
+pub fn numeric_fields_for(
     c: &Character,
     s: &Settings,
     info: &crate::update::UpdateInfo,
     footprints: &cat_core::FootprintLibrary,
+    macos: bool,
 ) -> Vec<Field> {
     GROUPS
         .iter()
         .flat_map(|(_, fields)| fields.iter().map(|(f, _)| *f))
-        .filter(|&f| input::numeric_spec(f).is_some() && field_enabled(f, c, s, info, footprints))
+        .filter(|&f| {
+            field_visible_for(f, macos) && input::numeric_spec(f).is_some() && field_enabled(f, c, s, info, footprints)
+        })
         .collect()
 }
 pub const CHAR_TOP: i32 = 286;
@@ -406,7 +436,7 @@ impl Studio {
             p.cover_from(320, 84, actions::TOP, hit_start);
             wardrobe::bar(p, 148, 616 - 148, self.scroll, max);
         } else {
-            let max = overflow(&self.footprints);
+            let max = overflow_for(&self.footprints, self.macos_layout);
             self.scroll_max = Some(max);
             self.scroll = self.scroll.clamp(0, max);
         }
@@ -466,6 +496,7 @@ impl Studio {
                 &self.autostart,
                 &self.shortcuts,
                 self.numeric_edit.as_mut(),
+                self.macos_layout,
             ),
         }
     }
@@ -487,6 +518,7 @@ fn preferences(
     autostart: &crate::autostart::AutostartState,
     shortcuts: &Shortcuts,
     mut active: Option<&mut input::NumericEdit>,
+    macos: bool,
 ) {
     p.rect(683, 93, 253, 42, 12, EDGE);
     for (j, label) in ["跟随光标", "桌面宠物"].iter().enumerate() {
@@ -498,7 +530,7 @@ fn preferences(
         p.text(-x - 60, 114, label, 15, if on { RED } else { MUTED }, true);
         p.hit(x, 97, 121, 34, Follow(j == 0))
     }
-    wardrobe::bar(p, 150, 460, scroll * 46, overflow(footprints) * 46);
+    wardrobe::bar(p, 150, 460, scroll * 46, overflow_for(footprints, macos) * 46);
     let mut row = -scroll;
     for &(group, fields) in GROUPS {
         if (0..10).contains(&row) {
@@ -506,20 +538,10 @@ fn preferences(
             p.text(348, y, group, 16, INK, true);
             if group == "更新" {
                 let active = info.button().1 && !matches!(info.content, crate::update::ContentStatus::Downloading(_));
-                let label = "检查更新";
-                p.text(
-                    916 - p.measure(label, 14, true).ceil() as i32,
-                    y,
-                    label,
-                    14,
-                    if active { RED } else { MUTED },
-                    true,
-                );
-                if active {
-                    p.hit(816, y - 18, 100, 36, CheckUpdate);
-                }
+                p.button(648, y - 17, 144, "打开所在文件夹", OpenFolder, false);
+                p.button(804, y - 17, 112, "检查更新", active.then_some(CheckUpdate), false);
             } else if group == "快捷键" {
-                let hint = if cfg!(target_os = "macos") {
+                let hint = if macos {
                     "点击按键录制，Esc 取消 · Ctrl / Option / Cmd + 按键，或 F1–F12"
                 } else {
                     "点击按键录制，Esc 取消 · Ctrl / Alt / Win + 按键，或 F1–F12"
@@ -529,6 +551,9 @@ fn preferences(
         }
         row += 1;
         for &(f, label) in fields {
+            if !field_visible_for(f, macos) {
+                continue;
+            }
             let y = 172 + row * 46;
             let span = row_span(f, footprints);
             let tall = span >= 2;
@@ -717,7 +742,9 @@ fn preferences(
                     }
                 }
                 _ => {
-                    if f == Keys {
+                    if f == Aside {
+                        p.text_fit(565, y, 292, "仅跟随模式生效，键盘互动开启时暂停", 14, MUTED, false);
+                    } else if f == Keys {
                         p.text(565, y, "只看大致区域，不记录按了什么键。", 14, MUTED, false);
                     } else if f == AutoUpdate {
                         p.text(565, y, "自动检查软件和新内容", 14, MUTED, false);
@@ -742,7 +769,7 @@ fn preferences(
                         } else if !autostart.supported {
                             p.text_fit(565, y, 292, "当前系统暂不支持", 14, MUTED, false);
                         } else if autostart.disabled_by_system {
-                            let label = if cfg!(target_os = "macos") {
+                            let label = if macos {
                                 "已在系统设置登录项中禁用"
                             } else {
                                 "已在任务管理器中禁用"
@@ -759,6 +786,8 @@ fn preferences(
                         Hide => s.hide_pointer,
                         Dot => s.show_dot,
                         Keys => s.keyboard_interact,
+                        Aside => s.step_aside,
+                        Fullscreen => s.hide_fullscreen,
                         Bat => s.bat_cursor,
                         IdleMoves => s.idle_moves,
                         ClickSound => s.click_sound,
