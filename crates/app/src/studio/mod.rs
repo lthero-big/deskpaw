@@ -1,5 +1,7 @@
 //! Shared by the Windows host and headless screenshot tests.
 mod actions;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub mod host_plan;
 pub mod input;
 mod pages;
 mod paint;
@@ -451,6 +453,8 @@ pub struct Studio {
     footprints: cat_core::FootprintLibrary,
     page: usize,
     scroll: i32,
+    /// 最近一次绘制算出的当前页最大滚动值，用于顶/底边界提前剪枝避免无效重绘。
+    scroll_max: Option<i32>,
     /// 换装页正在看的标签，`0..Slot::ALL.len()` 为部位，`Slot::ALL.len()` 为套装。
     slot: usize,
     /// 头饰分组筛选（0 全部、1 帽饰、2 头套、3 主题）。
@@ -485,8 +489,12 @@ pub struct Studio {
     clipboard_out: Option<String>,
     /// 单次交互产生多条修改时（例如失焦提交数值同时点击其他控件），按顺序排队的后续修改。
     queued: VecDeque<Edit>,
+    /// 是否按 macOS 设置页排版（隐藏仅 Windows 生效项，默认跟随目标平台）。
+    macos_layout: bool,
     canvas: Canvas,
     dirty: bool,
+    /// 仅右侧内容区因滚动需要局部重绘（左侧实时预览与顶部导航栏保持原位，不整窗重画）。
+    scroll_only: bool,
     /// 下一帧要给出整个窗口，而不只是预览。
     full: bool,
     replay_in: u8,
@@ -515,6 +523,7 @@ impl Studio {
             footprints: cat_core::FootprintLibrary::builtin().clone(),
             page: PAGE_CHARACTERS,
             scroll: 0,
+            scroll_max: None,
             slot: 0,
             head_group: 0,
             coat_slot: 0,
@@ -536,8 +545,10 @@ impl Studio {
             color_edit: None,
             clipboard_out: None,
             queued: VecDeque::new(),
+            macos_layout: cfg!(target_os = "macos"),
             canvas: Canvas::new(scale, gpu)?,
             dirty: true,
+            scroll_only: false,
             full: true,
             replay_in: Self::REPLAY_DELAY,
             seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
@@ -555,6 +566,12 @@ impl Studio {
         } else {
             std::time::Duration::from_millis(33)
         }
+    }
+    #[cfg(test)]
+    pub fn set_macos_layout(&mut self, on: bool) {
+        self.macos_layout = on;
+        self.scroll_max = None;
+        self.dirty = true;
     }
     /// 放大预览弹层是否已打开。
     #[cfg(test)]
@@ -632,8 +649,10 @@ impl Studio {
         self.sync_preview_appearance();
         self.page = page;
         self.scroll = 0;
+        self.scroll_max = None;
         self.popup = None;
         self.dirty = true;
+        self.scroll_only = false;
         self.expose();
         committed
     }
@@ -694,6 +713,7 @@ impl Studio {
         let mv = self.synced_move();
         self.preview.set_action_sync(mv);
         self.sync_preview_appearance();
+        self.scroll_max = None;
         self.dirty = true;
     }
     pub fn sync(&mut self, s: Settings) {
@@ -711,6 +731,7 @@ impl Studio {
         self.clear_wardrobe_hover();
         self.preview.set_action_sync(None);
         self.sync_preview_appearance();
+        self.scroll_max = None;
         self.dirty = true;
     }
     pub fn leave(&mut self) {
@@ -752,7 +773,12 @@ impl Studio {
             return None;
         }
         if !k.valid() {
-            self.shortcuts.error = Some((i, "请加 Ctrl、Alt 或 Win，或单按 F1–F12".into()));
+            let msg = if cfg!(target_os = "macos") {
+                "请加 Ctrl、Option 或 Cmd，或单按 F1–F12"
+            } else {
+                "请加 Ctrl、Alt 或 Win，或单按 F1–F12"
+            };
+            self.shortcuts.error = Some((i, msg.into()));
             return None;
         }
         self.bind(i, Some(k))
@@ -766,28 +792,98 @@ impl Studio {
         }
         Some((Bind(i, key), 0., 0))
     }
-    pub fn wheel(&mut self, delta: i32) {
-        self.cancel_record();
-        if self.popup.is_some() {
-            return;
+    /// 当前页面是否按像素（逻辑点）滚动，供触控板平滑滚动判定使用。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn is_pixel_scroll_page(&self) -> bool {
+        !self.preview.zoomed() && matches!(self.page, PAGE_CHARACTERS | PAGE_WARDROBE | PAGE_ACTIONS)
+    }
+
+    fn apply_scroll_target(&mut self, next: i32) -> bool {
+        let mut changed = false;
+        if self.shortcuts.recording.take().is_some() {
+            self.dirty = true;
+            changed = true;
         }
-        if self.preview.zoomed() {
-            if self.preview.step_zoom_wheel(delta) {
-                self.dirty = true;
-            }
-            return;
-        }
+        let prev_dirty = self.dirty;
         self.clear_wardrobe_hover();
+        if self.dirty != prev_dirty {
+            changed = true;
+        }
         if let Some(e) = self.commit_numeric() {
             self.queued.push_back(e);
+            changed = true;
         }
-        // 角色、换装、动作页按点滚动，画的时候再限制范围；设置页按行滚动
-        self.scroll = match self.page {
-            PAGE_CHARACTERS | PAGE_WARDROBE | PAGE_ACTIONS => (self.scroll + delta * 48).max(0),
-            PAGE_SETTINGS => (self.scroll + delta).clamp(0, pages::overflow(&self.footprints)),
-            _ => 0,
-        };
-        self.dirty = true;
+        if next != self.scroll {
+            self.scroll = next;
+            if !self.dirty {
+                self.scroll_only = true;
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    /// 按离散滚轮格数（像素页每格 48dp，设置页每格 1 行）滚动；已贴顶或贴底且无状态变化时返回 `false`。
+    pub fn scroll_steps(&mut self, delta: i32) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        if self.popup.is_some() {
+            self.cancel_record();
+            return false;
+        }
+        if self.preview.zoomed() {
+            self.cancel_record();
+            if self.preview.step_zoom_wheel(delta) {
+                self.dirty = true;
+                return true;
+            }
+            return false;
+        }
+        match self.page {
+            PAGE_CHARACTERS | PAGE_WARDROBE | PAGE_ACTIONS => self.scroll_pixels(delta.saturating_mul(48)),
+            PAGE_SETTINGS => {
+                let max = pages::overflow_for(&self.footprints, self.macos_layout);
+                let next = (self.scroll + delta).clamp(0, max);
+                self.apply_scroll_target(next)
+            }
+            _ => false,
+        }
+    }
+
+    /// 按逻辑点平滑滚动（供 macOS 触控板含惯性滚动使用）；已贴顶或贴底且无状态变化时返回 `false`。
+    pub fn scroll_pixels(&mut self, delta_dp: i32) -> bool {
+        if delta_dp == 0 {
+            return false;
+        }
+        if self.popup.is_some() {
+            self.cancel_record();
+            return false;
+        }
+        if self.preview.zoomed() {
+            let step = if delta_dp > 0 { 1 } else { -1 };
+            return self.scroll_steps(step);
+        }
+        match self.page {
+            PAGE_CHARACTERS | PAGE_WARDROBE | PAGE_ACTIONS => {
+                let c = &self.all[selected(&self.settings, &self.all)];
+                if self.page == PAGE_WARDROBE && matches!(c.look, Look::Picture(_)) {
+                    return false;
+                }
+                let max = self.scroll_max.unwrap_or(i32::MAX / 2);
+                let next = (self.scroll + delta_dp).clamp(0, max);
+                self.apply_scroll_target(next)
+            }
+            PAGE_SETTINGS => {
+                let steps = delta_dp / 46;
+                if steps != 0 { self.scroll_steps(steps) } else { false }
+            }
+            _ => false,
+        }
+    }
+
+    pub fn wheel(&mut self, delta: i32) {
+        let _ = self.scroll_steps(delta);
     }
     pub fn release(&mut self) -> bool {
         self.drag = None;
@@ -859,8 +955,8 @@ impl Studio {
         if self.page != PAGE_SETTINGS {
             return;
         }
-        let Some(row) = pages::field_row(field, &self.footprints) else { return };
-        let max = pages::overflow(&self.footprints);
+        let Some(row) = pages::field_row_for(field, &self.footprints, self.macos_layout) else { return };
+        let max = pages::overflow_for(&self.footprints, self.macos_layout);
         if row < self.scroll {
             self.scroll = row.clamp(0, max);
         } else if row >= self.scroll + 10 {
@@ -932,6 +1028,7 @@ impl Studio {
                 Page(i) => {
                     self.page = i;
                     self.scroll = 0;
+                    self.scroll_max = None;
                     self.hovered_move = None;
                     self.hover_suppressed = None;
                     if i != PAGE_ACTIONS {
@@ -944,6 +1041,7 @@ impl Studio {
                 }
                 CategoryFilter(cat) => {
                     self.scroll = 0;
+                    self.scroll_max = None;
                     self.color_edit = None;
                     let next = self.apply(CategoryFilter(cat), 0.);
                     return self.emit(committed, next);
@@ -982,11 +1080,13 @@ impl Studio {
                     self.slot = i;
                     self.head_group = 0;
                     self.scroll = 0;
+                    self.scroll_max = None;
                     return None;
                 }
                 HeadGroup(g) => {
                     self.head_group = g;
                     self.scroll = 0;
+                    self.scroll_max = None;
                     self.color_edit = None;
                     return committed;
                 }
@@ -1229,7 +1329,13 @@ impl Studio {
                     let current = edit.field;
                     let committed = self.commit_numeric();
                     let c = &self.all[selected(&self.settings, &self.all)];
-                    let fields = pages::numeric_fields(c, &self.settings, &self.update, &self.footprints);
+                    let fields = pages::numeric_fields_for(
+                        c,
+                        &self.settings,
+                        &self.update,
+                        &self.footprints,
+                        self.macos_layout,
+                    );
                     if let Some(pos) = fields.iter().position(|&f| f == current) {
                         let len = fields.len();
                         let next = if shift { (pos + len - 1) % len } else { (pos + 1) % len };
@@ -1490,6 +1596,7 @@ impl Studio {
             self.preview.flash_random();
         }
         self.sync_preview_appearance();
+        self.scroll_max = None;
         self.dirty = true;
         Some((a, v, self.seed))
     }
@@ -1542,10 +1649,16 @@ impl Studio {
         if self.preview.take_chrome_dirty() {
             self.dirty = true;
         }
+        let mut right_dirty = false;
         if self.dirty {
             self.paint(i, &o);
             self.dirty = false;
+            self.scroll_only = false;
             self.full = true;
+        } else if self.scroll_only {
+            self.paint_scroll_only(i, &o);
+            self.scroll_only = false;
+            right_dirty = true;
         }
         let full = std::mem::take(&mut self.full);
         let coat = self.settings.coat_colors(&self.all[i].id);
@@ -1562,11 +1675,24 @@ impl Studio {
         } else {
             None
         };
-        self.canvas.animate_preview(&mut self.preview, &self.all[i], &o, &self.wardrobe, &coat, outline, active_move, full)
+        self.canvas.animate_preview(
+            &mut self.preview,
+            &self.all[i],
+            &o,
+            &self.wardrobe,
+            &coat,
+            outline,
+            active_move,
+            full,
+            right_dirty,
+        )
     }
     /// 要更新的主区域图片和位置（像素）。界面没变时为左侧预览，整窗刷新时为整个窗口。
     #[cfg(test)]
     pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+        if self.scroll_only {
+            self.full = true;
+        }
         self.frame_patches(time).main
     }
 }
@@ -1642,6 +1768,8 @@ mod tests {
         let moves = cat_core::MoveLibrary::builtin();
         let dir = std::env::temp_dir().join(format!("studio-test-{}", std::process::id()));
         let mut store = Store::open(&dir).unwrap();
+        // macOS 上 hide_pointer 默认关闭；测试中先开启以覆盖 Dot + Hide 联动切换。
+        store.update(|s| s.hide_pointer = true).unwrap();
         let mut live = crate::scene::Scene::new(&all[1], 1, store.settings());
         let mut apply = |a, v| store.update(|s| edit(s, CatalogView::builtin(&all), a, v, 7)).unwrap();
         let spin_idx = moves.items().iter().position(|m| m.id() == "spin").unwrap();
@@ -2366,6 +2494,8 @@ mod tests {
         let _alone = alone();
         for z in [100, 150] {
             let Some(mut ui) = studio(z, "marmalade") else { return };
+            // 显式以 Windows 排版验证「打字时让到一边」与「全屏时自动隐藏」开关
+            ui.set_macos_layout(false);
             press(&mut ui, Page(PAGE_SETTINGS));
             ui.wheel(9);
             let (_, _, frame) = ui.frame(0.6);
@@ -2378,6 +2508,82 @@ mod tests {
             press(&mut ui, Toggle(Keys));
             assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Aside)));
         }
+    }
+
+    /// 验证 macOS 设置页隐藏仅 Windows 生效的两项开关后，排版、滚动范围、点击命中、音效默认关闭与更新区按钮均正确。
+    #[test]
+    fn macos_settings_hides_windows_only_toggles_and_keeps_layout_aligned() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        ui.set_macos_layout(true);
+        assert!(!ui.settings.sounds, "音效默认应为关闭");
+        assert_eq!(
+            pages::overflow_for(&ui.footprints, true),
+            pages::overflow_for(&ui.footprints, false) - 2,
+            "macOS 隐藏两行设置后滚动上限应精确减少 2 行"
+        );
+        assert!(pages::field_row_for(Aside, &ui.footprints, true).is_none());
+        assert!(pages::field_row_for(Fullscreen, &ui.footprints, true).is_none());
+        let keys_row = pages::field_row_for(Keys, &ui.footprints, true).unwrap();
+        let sleep_row = pages::field_row_for(SleepWait, &ui.footprints, true).unwrap();
+        assert_eq!(sleep_row, keys_row + 1, "隐藏后「睡醒后多久追光标」应紧接「键盘互动」，无空行");
+
+        press(&mut ui, Page(PAGE_SETTINGS));
+        ui.update_info(crate::update::UpdateInfo {
+            software: crate::update::Status::UpToDate,
+            content: crate::update::ContentStatus::UpToDate,
+            content_version: cat_update::content::BUILTIN,
+        });
+
+        let max = pages::overflow_for(&ui.footprints, true);
+        for step in 0..=max {
+            ui.scroll = step;
+            ui.dirty = true;
+            let _ = ui.frame(0.6);
+            assert!(
+                !ui.canvas.hits.iter().any(|(_, a)| matches!(a, Toggle(Aside | Fullscreen))),
+                "scroll={step} macOS 设置页不得出现未实现的开关命中区"
+            );
+            for (r, _) in &ui.canvas.hits {
+                assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= 960 && r.y + r.h <= 640);
+            }
+        }
+
+        // 滚动到行为/声音区域：验证紧邻排版、音效默认关与点击命中，并在指定环境变量时保存截图
+        let behavior_scroll = (keys_row - 1).clamp(0, max);
+        ui.scroll = behavior_scroll;
+        ui.dirty = true;
+        let (_, _, behavior_frame) = ui.frame(0.6);
+        if let Some(dir) = std::env::var_os("MACOS_SETTINGS_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            save_pixmap_png(behavior_frame, dir.join("macos-settings-behavior.png"));
+        }
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Keys)));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == EditNumber(SleepWait)));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Audio)));
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Slide(Volume)));
+        press(&mut ui, Toggle(Audio));
+        assert!(ui.settings.sounds);
+        press(&mut ui, Toggle(Audio));
+        assert!(!ui.settings.sounds);
+
+        // 滚动到底部「启动 / 更新」区域：验证「打开所在文件夹」与新版「检查更新」按钮位置、点击响应及截图
+        ui.wheel(100);
+        assert_eq!(ui.scroll, max);
+        let (_, _, update_frame) = ui.frame(0.6);
+        if let Some(dir) = std::env::var_os("MACOS_SETTINGS_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            save_pixmap_png(update_frame, dir.join("macos-settings-update.png"));
+        }
+        let (folder_rect, _) = ui.canvas.hits.iter().find(|(_, a)| *a == OpenFolder).unwrap();
+        let (check_rect, _) = ui.canvas.hits.iter().find(|(_, a)| *a == CheckUpdate).unwrap();
+        assert_eq!((folder_rect.x, folder_rect.w, folder_rect.h), (648, 144, 34));
+        assert_eq!((check_rect.x, check_rect.w, check_rect.h), (804, 112, 34));
+        assert_eq!(folder_rect.y, check_rect.y);
+        assert!(matches!(press(&mut ui, OpenFolder), Some((OpenFolder, _, _))));
+        assert!(matches!(press(&mut ui, CheckUpdate), Some((CheckUpdate, _, _))));
     }
     /// 脚印与设置项单击生效，更新状态决定按钮能否点击。
     #[test]
@@ -2865,6 +3071,8 @@ mod tests {
         let _alone = alone();
         for z in [100, 150] {
             let Some(mut ui) = studio(z, "marmalade") else { return };
+            // 对齐 Windows `tests/desktop.rs` 的固定点击坐标校验
+            ui.set_macos_layout(false);
             let hit = |ui: &Studio, x, y| {
                 ui.canvas.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a)
             };
@@ -3162,6 +3370,10 @@ mod tests {
             });
             ui.wheel(-100);
             ui.frame(0.6);
+            if !ui.settings.hide_pointer {
+                press(&mut ui, Toggle(Hide));
+                assert!(ui.settings.hide_pointer);
+            }
             press(&mut ui, Toggle(Hide));
             assert!(!ui.settings.hide_pointer);
             let click = |ui: &mut Studio, x, y| {
@@ -3171,7 +3383,7 @@ mod tests {
             };
             click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(15);
+            ui.wheel(pages::field_row_for(Audio, &ui.footprints, ui.macos_layout).unwrap() - 5 - ui.scroll);
             shot(&mut ui, "11-sound");
             press(&mut ui, Toggle(Audio));
             click(&mut ui, 890, 402);
@@ -3979,5 +4191,297 @@ mod tests {
         ui.frame(0.6);
         press(&mut ui, Page(PAGE_ACTIONS));
         ui.frame(0.6);
+    }
+
+    /// 回归测试：设置窗口连续滚动（触控板含惯性 + 普通鼠标滚轮）时，左侧预览不抽动、不移位、不被覆盖且不触发整窗重画。
+    ///
+    /// 在旧代码上会在以下全部维度失败：
+    /// 1. `next_draw = (next_draw + interval).max(now)` 导致惯性减速后预览停顿高达 583ms；
+    /// 2. 动作页单 `patch_layer` 被右侧动作卡片覆盖导致左侧预览回退旧帧；
+    /// 3. `fit_logical_size` 非精确 3:2 导致 `base_layer` 与局部层交替产生 0.222px 竖向跳动；
+    /// 4. 每次滚动触发整窗重画且触底惯性继续空转。
+    #[test]
+    fn scroll_keeps_preview_steady_and_isolated_across_all_pages() {
+        use host_plan::{fit_logical_size, FrameScheduler, LayerSlot, PatchDesc, ScrollBatch, ScrollController, ScrollPhase, ScrollSample};
+        use std::time::Duration;
+
+        let _alone = alone();
+        let Ok(gpu) = cat_render::Offscreen::new().or_else(|_| cat_render::Offscreen::software()) else {
+            return;
+        };
+
+        let backing = 2.0f64;
+        let size_pt = fit_logical_size(1280.0, 651.0);
+        let render_scale = ((size_pt.0 * backing) / 960.0) as f32;
+        let mut ui = Studio::new(Settings::default(), render_scale, gpu).unwrap();
+        // 消耗首帧与 REPLAY_DELAY，进入稳态
+        for k in 0..12 {
+            let _ = ui.window_patches(k as f32 * 0.03);
+        }
+
+        // 1. 验证四页的 paint_scroll_only 与完整 paint 逐像素一致（顶部导航栏与左侧预览壳零污染）
+        for page in [PAGE_CHARACTERS, PAGE_WARDROBE, PAGE_ACTIONS, PAGE_SETTINGS] {
+            ui.jump_to(page);
+            let _ = ui.window_patches(1.0);
+            let moved = if page == PAGE_SETTINGS { ui.scroll_steps(2) } else { ui.scroll_pixels(96) };
+            assert!(moved, "page {page} 应支持向下滚动");
+            assert!(ui.scroll_only && !ui.dirty, "page {page} 正常滚动只应标记 scroll_only 而非整窗 dirty");
+            let patches = ui.window_patches(1.05);
+            assert!(patches.main.0 > 0 && patches.main.0 < 320, "page {page} main 应为左侧预览局部块");
+            assert!(patches.extra.is_some(), "page {page} extra 应为右侧滚动内容局部块");
+            let fast_base = ui.canvas.base_mut().data().to_vec();
+
+            // 同状态下执行一次完整 paint，比对整窗 base 像素必须逐字节一致
+            ui.dirty = true;
+            let _ = ui.window_patches(1.08);
+            assert_eq!(fast_base, ui.canvas.base_mut().data(), "page {page} 局部滚动重画与整窗重画像素不一致");
+        }
+
+        // 2. 验证连续触控板 + 惯性滚动与鼠标滚轮在四页上的帧节拍、图层隔离、零移位与边界剪枝
+        let trackpad_deltas: Vec<f64> = (0..90)
+            .map(|t| {
+                if (5..35).contains(&t) {
+                    -28.0
+                } else if (35..65).contains(&t) {
+                    -28.0 * (0.90f64).powf((t - 35) as f64)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mouse_deltas: Vec<f64> = (0..90)
+            .map(|t| if (5..65).contains(&t) && (t - 5) % 4 == 0 { -1.0 } else { 0.0 })
+            .collect();
+
+        for (precise, deltas) in [(true, &trackpad_deltas), (false, &mouse_deltas)] {
+            for page in [PAGE_CHARACTERS, PAGE_WARDROBE, PAGE_ACTIONS, PAGE_SETTINGS] {
+                ui.jump_to(page);
+                let _ = ui.window_patches(2.0);
+                if page == PAGE_ACTIONS {
+                    let _ = ui.input(420, 240, false);
+                    let _ = ui.window_patches(2.05);
+                }
+                let mut sched = FrameScheduler::new();
+                let mut ctrl = ScrollController::new();
+                let mut preview_times_ms = Vec::new();
+                let mut stage_ys = Vec::new();
+                let mut full_frames = 0usize;
+
+                for (tick, &raw_dy) in deltas.iter().enumerate() {
+                    let now = Duration::from_secs_f64(tick as f64 / 60.0);
+                    let mut batch = ScrollBatch::default();
+                    if raw_dy != 0.0 {
+                        let (phase, momentum) = if !precise {
+                            (ScrollPhase::None, ScrollPhase::None)
+                        } else if tick == 5 {
+                            (ScrollPhase::Began, ScrollPhase::None)
+                        } else if tick < 35 {
+                            (ScrollPhase::Changed, ScrollPhase::None)
+                        } else {
+                            (ScrollPhase::None, ScrollPhase::Changed)
+                        };
+                        ctrl.push(
+                            ScrollSample { delta_y: raw_dy, precise, phase, momentum },
+                            ui.is_pixel_scroll_page(),
+                            size_pt.1,
+                            now,
+                            &mut batch,
+                        );
+                    }
+                    let mut dirty = false;
+                    if batch.pixels != 0 && ui.scroll_pixels(batch.pixels) {
+                        dirty = true;
+                    }
+                    if batch.steps != 0 && ui.scroll_steps(batch.steps) {
+                        dirty = true;
+                    }
+                    if !sched.should_draw(now, dirty, ui.is_interacting(), ui.frame_interval()) {
+                        continue;
+                    }
+                    let patches = ui.window_patches(3.0 + now.as_secs_f32());
+                    let descs: Vec<PatchDesc> =
+                        patches.iter().map(|(x, y, f)| PatchDesc { x, y, w: f.width(), h: f.height() }).collect();
+                    let plan = host_plan::plan_commit(&descs, size_pt, backing);
+                    let has_base = plan.updates.iter().any(|u| u.slot == LayerSlot::Base);
+                    if has_base {
+                        full_frames += 1;
+                    }
+                    let stage_upd = plan.updates.iter().find(|u| u.slot == LayerSlot::Stage);
+                    assert!(
+                        stage_upd.is_some() && !plan.hide_stage,
+                        "page {page} precise={precise} tick={tick} 左侧预览必须每帧独立提交且不可被覆盖"
+                    );
+                    preview_times_ms.push(now.as_secs_f64() * 1000.0);
+                    stage_ys.push(stage_upd.unwrap().rect.y * backing);
+                }
+
+                let max_gap = preview_times_ms.windows(2).map(|w| w[1] - w[0]).fold(0.0f64, f64::max);
+                let pos_min = stage_ys.iter().copied().fold(f64::INFINITY, f64::min);
+                let pos_max = stage_ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                assert_eq!(full_frames, 0, "page {page} precise={precise} 滚动期间不得退化为整窗重画");
+                assert!(max_gap <= 35.0, "page {page} precise={precise} 预览帧间隔异常：{max_gap:.1}ms");
+                assert!(
+                    (pos_max - pos_min) < 1e-6,
+                    "page {page} precise={precise} 左侧预览位置发生漂移：{:.4}px",
+                    pos_max - pos_min
+                );
+
+                // 3. 验证触底继续收到惯性事件时零重绘（边界剪枝）
+                let extra_bottom = if page == PAGE_SETTINGS { ui.scroll_steps(50) } else { ui.scroll_pixels(5000) };
+                if extra_bottom {
+                    let _ = ui.window_patches(6.0);
+                }
+                let boundary_noop = if page == PAGE_SETTINGS { ui.scroll_steps(1) } else { ui.scroll_pixels(12) };
+                assert!(!boundary_noop, "page {page} 滚到底后继续收到惯性不应再触发重画");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "滚动性能基准测量（约 20–40 秒，与修改前基线同口径对比）"]
+    fn bench_studio_scroll() {
+        use host_plan::{fit_logical_size, FrameScheduler, LayerSlot, PatchDesc, ScrollBatch, ScrollController, ScrollPhase, ScrollSample};
+        use std::time::Duration;
+
+        let gpu = cat_render::Offscreen::new().or_else(|_| cat_render::Offscreen::software()).unwrap();
+        let backing = 2.0f64;
+        let size_pt = fit_logical_size(1280.0, 651.0);
+        let render_scale = ((size_pt.0 * backing) / 960.0) as f32;
+        let mut ui = Studio::new(Settings::default(), render_scale, gpu).unwrap();
+        for k in 0..12 {
+            let _ = ui.window_patches(k as f32 * 0.03);
+        }
+        for page in [PAGE_CHARACTERS, PAGE_WARDROBE, PAGE_ACTIONS, PAGE_SETTINGS] {
+            ui.jump_to(page);
+            let _ = ui.window_patches(0.5);
+        }
+
+        let pages = [
+            (PAGE_CHARACTERS, "角色页"),
+            (PAGE_WARDROBE, "换装页"),
+            (PAGE_ACTIONS, "动作页"),
+            (PAGE_SETTINGS, "设置页"),
+        ];
+        // 与修改前基线完全相同的 60Hz tick 序列（2.5 秒 = 150 ticks）
+        let trackpad_deltas: Vec<f64> = (0..150)
+            .map(|t| {
+                if (10..60).contains(&t) {
+                    -28.0
+                } else if (60..105).contains(&t) {
+                    -28.0 * (0.91f64).powf((t - 60) as f64)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mouse_deltas: Vec<f64> = (0..150)
+            .map(|t| if (10..110).contains(&t) && (t - 10) % 4 == 0 { -1.0 } else { 0.0 })
+            .collect();
+
+        for (mode, deltas, precise) in [
+            ("trackpad+momentum", &trackpad_deltas, true),
+            ("mouse_wheel", &mouse_deltas, false),
+        ] {
+            println!("=== AFTER [{mode}] size_pt=({:.0}x{:.0}) backing={backing}x ===", size_pt.0, size_pt.1);
+            for (page, label) in pages {
+                ui.jump_to(page);
+                let _ = ui.window_patches(1.0);
+                if page == PAGE_ACTIONS {
+                    let _ = ui.input(420, 240, false);
+                    let _ = ui.window_patches(1.1);
+                }
+                let mut sched = FrameScheduler::new();
+                let mut ctrl = ScrollController::new();
+                let mut preview_times_ms: Vec<f64> = Vec::new();
+                let mut render_cost_ms: Vec<f64> = Vec::new();
+                let mut preview_y_positions: Vec<f64> = Vec::new();
+                let mut full_frames = 0usize;
+                let mut stage_overwritten = 0usize;
+                let mut total_upload_bytes = 0usize;
+
+                for (tick, &raw_dy) in deltas.iter().enumerate() {
+                    let now = Duration::from_secs_f64(tick as f64 / 60.0);
+                    let mut batch = ScrollBatch::default();
+                    if raw_dy != 0.0 {
+                        let (phase, momentum) = if !precise {
+                            (ScrollPhase::None, ScrollPhase::None)
+                        } else if tick == 10 {
+                            (ScrollPhase::Began, ScrollPhase::None)
+                        } else if tick < 60 {
+                            (ScrollPhase::Changed, ScrollPhase::None)
+                        } else {
+                            (ScrollPhase::None, ScrollPhase::Changed)
+                        };
+                        ctrl.push(
+                            ScrollSample { delta_y: raw_dy, precise, phase, momentum },
+                            ui.is_pixel_scroll_page(),
+                            size_pt.1,
+                            now,
+                            &mut batch,
+                        );
+                    }
+                    let mut dirty = false;
+                    if batch.pixels != 0 && ui.scroll_pixels(batch.pixels) {
+                        dirty = true;
+                    }
+                    if batch.steps != 0 && ui.scroll_steps(batch.steps) {
+                        dirty = true;
+                    }
+                    if !sched.should_draw(now, dirty, ui.is_interacting(), ui.frame_interval()) {
+                        continue;
+                    }
+                    let t0 = std::time::Instant::now();
+                    let patches = ui.window_patches(2.0 + now.as_secs_f32());
+                    let items: Vec<(i32, i32, &Pixmap)> = patches.iter().collect();
+                    let descs: Vec<PatchDesc> =
+                        items.iter().map(|&(x, y, f)| PatchDesc { x, y, w: f.width(), h: f.height() }).collect();
+                    let plan = host_plan::plan_commit(&descs, size_pt, backing);
+                    let mut upload_bytes = 0usize;
+                    let mut stage_y = None;
+                    for upd in &plan.updates {
+                        let (_, _, frame) = items[upd.patch_index];
+                        upload_bytes += frame.data().len();
+                        match upd.slot {
+                            LayerSlot::Base => {
+                                full_frames += 1;
+                                let y_stage_px = (142.0 * render_scale).round() as f64;
+                                stage_y = Some((y_stage_px / f64::from(frame.height())) * size_pt.1 * backing);
+                            }
+                            LayerSlot::Stage => {
+                                stage_y = Some(upd.rect.y * backing);
+                            }
+                            LayerSlot::Right | LayerSlot::Move => {}
+                        }
+                    }
+                    if stage_y.is_none() {
+                        stage_overwritten += 1;
+                    } else {
+                        preview_times_ms.push(now.as_secs_f64() * 1000.0);
+                        preview_y_positions.push(stage_y.unwrap());
+                    }
+                    render_cost_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+                    total_upload_bytes += upload_bytes;
+                }
+
+                let mut intervals: Vec<f64> = preview_times_ms.windows(2).map(|w| w[1] - w[0]).collect();
+                intervals.sort_by(|a, b| a.total_cmp(b));
+                let p50 = intervals.get(intervals.len() / 2).copied().unwrap_or(0.0);
+                let p99 = intervals
+                    .get(((intervals.len() as f64) * 0.99).min((intervals.len().saturating_sub(1)) as f64) as usize)
+                    .copied()
+                    .unwrap_or(0.0);
+                let max_iv = intervals.last().copied().unwrap_or(0.0);
+                let avg_render = render_cost_ms.iter().sum::<f64>() / render_cost_ms.len().max(1) as f64;
+                let max_render = render_cost_ms.iter().copied().fold(0.0f64, f64::max);
+                let pos_min = preview_y_positions.iter().copied().fold(f64::INFINITY, f64::min);
+                let pos_max = preview_y_positions.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let pos_drift = if preview_y_positions.is_empty() { 0.0 } else { pos_max - pos_min };
+                println!(
+                    "  {label}: preview_frames={} p50={p50:.1}ms p99={p99:.1}ms max={max_iv:.1}ms | render_avg={avg_render:.2}ms render_max={max_render:.2}ms | full_frames={full_frames} overwritten={stage_overwritten} pos_drift={pos_drift:.3}px upload={:.1}MB",
+                    preview_times_ms.len(),
+                    total_upload_bytes as f64 / (1024.0 * 1024.0)
+                );
+            }
+        }
     }
 }

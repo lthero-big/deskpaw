@@ -47,16 +47,23 @@ pub fn updater(exe: PathBuf) -> Option<Result<Updater, Error>> {
         return None;
     }
     let config = || {
-        Ok(Config {
-            app: "deskpaw".into(),
+        let is_macos_bundle = cfg!(target_os = "macos") && cat_update::bundle_root(&exe).is_some();
+        let app = if is_macos_bundle { "deskpaw-macos-arm64" } else { "deskpaw" };
+        let updater = Updater::new(Config {
+            app: app.into(),
             exe,
             current: VERSION.parse().map_err(|_| Error::BadConfig("版本号应为 x.y.z"))?,
             base_url: BASE_URL.into(),
             public_key: cat_update::parse_public_key(PUBLIC_KEY).ok_or(Error::BadConfig("公钥无效"))?,
             download_timeout: Duration::from_secs(1800),
+        })?;
+        Ok(if is_macos_bundle {
+            updater.with_manifest(cat_update::MACOS_ARM64_MANIFEST)
+        } else {
+            updater
         })
     };
-    Some(config().and_then(Updater::new))
+    Some(config())
 }
 
 /// 衣服与动物内容包存储。公钥被改写为空时返回 `None`。
@@ -75,6 +82,25 @@ pub fn content_store(exe: PathBuf) -> Option<Result<ContentStore, Error>> {
         })
     };
     Some(config().and_then(|c| ContentStore::new(c, content::BUILTIN)))
+}
+
+/// 指定内容包目录的存储（macOS 放在 `~/Library/Application Support/DeskPaw/content`，避免破坏 `.app` 签名）。
+#[cfg(any(target_os = "macos", test))]
+pub fn content_store_in(exe: PathBuf, dir: PathBuf) -> Option<Result<ContentStore, Error>> {
+    if PUBLIC_KEY.is_empty() {
+        return None;
+    }
+    let config = || {
+        Ok(Config {
+            app: "deskpaw-content".into(),
+            exe,
+            current: VERSION.parse().map_err(|_| Error::BadConfig("版本号应为 x.y.z"))?,
+            base_url: CONTENT_URL.into(),
+            public_key: cat_update::parse_public_key(PUBLIC_KEY).ok_or(Error::BadConfig("公钥无效"))?,
+            download_timeout: Duration::from_secs(300),
+        })
+    };
+    Some(config().and_then(|c| ContentStore::new_in(c, dir, content::BUILTIN)))
 }
 
 /// 手动下载的网页。

@@ -223,6 +223,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
  "objc2-quartz-core",
  "raw-window-handle",
@@ -271,10 +272,14 @@ dependencies = [
 name = "cat-update"
 version = "1.0.2"
 dependencies = [
+ "block2",
  "cat-audio",
  "cat-core",
  "ed25519-dalek",
+ "flate2",
  "image",
+ "objc2",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "sha2",
@@ -1150,6 +1155,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807"
 dependencies = [
+ "bitflags 2.13.4",
  "dispatch2",
  "objc2",
  "objc2-core-foundation",
@@ -1169,6 +1175,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.4",
+ "block2",
  "objc2",
  "objc2-core-foundation",
 ]

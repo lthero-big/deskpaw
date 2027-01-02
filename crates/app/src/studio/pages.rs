@@ -56,12 +56,26 @@ fn row_span(f: Field, footprints: &cat_core::FootprintLibrary) -> i32 {
         _ => 1,
     }
 }
-pub fn overflow(footprints: &cat_core::FootprintLibrary) -> i32 {
+/// 当前平台是否在设置页显示该项；macOS 暂未实现「打字时让到一边」与「全屏时自动隐藏」，避免留下无效开关。
+pub fn field_visible_for(f: Field, macos: bool) -> bool {
+    !(macos && matches!(f, Aside | Fullscreen))
+}
+pub fn overflow_for(footprints: &cat_core::FootprintLibrary, macos: bool) -> i32 {
     let total: i32 = GROUPS
         .iter()
-        .map(|(_, rows)| 1 + rows.iter().map(|(f, _)| row_span(*f, footprints)).sum::<i32>())
+        .map(|(_, rows)| {
+            1 + rows
+                .iter()
+                .filter(|&&(f, _)| field_visible_for(f, macos))
+                .map(|(f, _)| row_span(*f, footprints))
+                .sum::<i32>()
+        })
         .sum();
     (total - 10).max(0)
+}
+#[cfg(test)]
+pub fn overflow(footprints: &cat_core::FootprintLibrary) -> i32 {
+    overflow_for(footprints, cfg!(target_os = "macos"))
 }
 pub fn field_enabled(
     f: Field,
@@ -84,11 +98,17 @@ pub fn field_enabled(
     }
 }
 /// 返回设置项在列表中的逻辑行号，用于 Tab 跳转时自动滚动到可见范围。
-pub fn field_row(target: Field, footprints: &cat_core::FootprintLibrary) -> Option<i32> {
+pub fn field_row_for(target: Field, footprints: &cat_core::FootprintLibrary, macos: bool) -> Option<i32> {
+    if !field_visible_for(target, macos) {
+        return None;
+    }
     let mut row = 0;
     for &(_, fields) in GROUPS {
         row += 1;
         for &(f, _) in fields {
+            if !field_visible_for(f, macos) {
+                continue;
+            }
             if f == target {
                 return Some(row);
             }
@@ -97,17 +117,24 @@ pub fn field_row(target: Field, footprints: &cat_core::FootprintLibrary) -> Opti
     }
     None
 }
+#[cfg(test)]
+pub fn field_row(target: Field, footprints: &cat_core::FootprintLibrary) -> Option<i32> {
+    field_row_for(target, footprints, cfg!(target_os = "macos"))
+}
 /// 按界面显示顺序返回所有当前可用的数值输入项（滑动条与步进器）。
-pub fn numeric_fields(
+pub fn numeric_fields_for(
     c: &Character,
     s: &Settings,
     info: &crate::update::UpdateInfo,
     footprints: &cat_core::FootprintLibrary,
+    macos: bool,
 ) -> Vec<Field> {
     GROUPS
         .iter()
         .flat_map(|(_, fields)| fields.iter().map(|(f, _)| *f))
-        .filter(|&f| input::numeric_spec(f).is_some() && field_enabled(f, c, s, info, footprints))
+        .filter(|&f| {
+            field_visible_for(f, macos) && input::numeric_spec(f).is_some() && field_enabled(f, c, s, info, footprints)
+        })
         .collect()
 }
 pub const CHAR_TOP: i32 = 286;
@@ -219,86 +246,22 @@ pub fn active_category(s: &Settings, all: &[Character]) -> Option<cat_core::Cate
     all.iter().any(|c| c.category == wanted).then_some(wanted)
 }
 impl Studio {
+    /// 仅重画右侧独立内容区（`[320, 84, 640, 556]`），不触碰顶部导航栏与左侧实时预览外壳，
+    /// 且通过备份/还原顶栏像素保证 `canvas.base` 与整窗 `paint()` 逐像素一致。
+    pub(super) fn paint_scroll_only(&mut self, i: usize, o: &Outfit) {
+        self.canvas.save_right_top();
+        self.canvas.hits.retain(|(r, _)| r.x < 320 || r.y < 84);
+        self.canvas.rect(320, 84, 640, 556, 0, PAPER);
+        let hit_start = self.canvas.hits.len();
+        self.paint_right_pane(i, o, hit_start);
+        self.canvas.restore_right_top();
+    }
+
     pub(super) fn paint(&mut self, i: usize, o: &Outfit) {
         let p = &mut self.canvas;
         let s = &self.settings;
-        let c = &self.all[i];
         p.hits.clear();
-        self.move_stage = None;
-        self.move_cards.clear();
-        self.wardrobe_cards.clear();
         p.rect(0, 0, 960, 640, 0, PAPER);
-        let dressable = !matches!(c.look, Look::Picture(_));
-        let char_filter = active_category(s, &self.all);
-        let filtered_chars: Vec<(usize, &Character)> = self
-            .all
-            .iter()
-            .enumerate()
-            .filter(|(_, ch)| char_filter.is_none_or(|cat| ch.category == cat))
-            .collect();
-        if self.page == PAGE_CHARACTERS {
-            let rows = filtered_chars.len().div_ceil(5) as i32;
-            let max = (292 + rows * 141 - 13 + 16 - 640).max(0);
-            self.scroll = self.scroll.clamp(0, max);
-            for (pos, &(j, ch)) in filtered_chars.iter().enumerate() {
-                let x = 344 + pos as i32 % 5 * 121;
-                let y = 292 + pos as i32 / 5 * 141 - self.scroll;
-                if y + 128 <= CHAR_TOP || y >= 640 {
-                    continue;
-                }
-                p.panel(x, y, 108, 128, i == j);
-                let hit_h = (640 - y).min(128);
-                if hit_h > 0 {
-                    p.hit(x, y, 108, hit_h, Pick(j));
-                }
-                let ch_coat = s.coat_colors(&ch.id);
-                p.icon(ch, &ch.outfit, &self.wardrobe, &ch_coat, x + 54, y + 51, 85, 73);
-                p.text(-x - 54, y + 104, name(ch), 15, if i == j { RED } else { INK }, i == j);
-                if i == j {
-                    p.check(x + 93, y + 15)
-                }
-            }
-            p.cover(320, CHAR_TOP);
-            wardrobe::bar(p, 292, 616 - 292, self.scroll, max);
-        } else if self.page == PAGE_WARDROBE && dressable {
-            // 滚动的内容先画，再用标题栏盖住
-            let max = wardrobe::paint(
-                p,
-                c,
-                &self.wardrobe,
-                &self.sets,
-                s,
-                o,
-                self.slot,
-                self.head_group,
-                self.hovered_wardrobe,
-                &mut self.wardrobe_cards,
-                &mut self.scroll,
-            );
-            p.cover(320, wardrobe::TOP);
-            wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
-        } else if self.page == PAGE_ACTIONS {
-            let outline = (s.outline_width as f32, s.outline_rgb());
-            let coat = s.coat_colors(&c.id);
-            let (max, stage, cards) = actions::paint(
-                p,
-                c,
-                &self.wardrobe,
-                &self.moves,
-                &self.toys,
-                s,
-                o,
-                &coat,
-                outline,
-                self.hovered_move.as_deref(),
-                self.move_play.as_ref().map(MovePlay::id),
-                &mut self.scroll,
-            );
-            self.move_stage = stage;
-            self.move_cards = cards;
-            p.cover(320, actions::TOP);
-            wardrobe::bar(p, 148, 616 - 148, self.scroll, max);
-        }
         p.rect(0, 0, 960, 69, 0, EDGE);
         p.rect(0, 0, 960, 68, 0, WHITE);
         logo(p, 25, 16);
@@ -366,6 +329,118 @@ impl Studio {
         p.text(-921, 34, "×", 24, INK, false);
         p.hit(896, 8, 52, 52, Close);
         self.preview.paint_panel(p, s.follow_cursor);
+
+        self.canvas.save_right_top();
+        let hit_start = self.canvas.hits.len();
+        self.paint_right_pane(i, o, hit_start);
+        self.canvas.restore_right_top();
+
+        match self.popup {
+            Some(a) => wardrobe::popup(
+                &mut self.canvas,
+                &self.all[i],
+                &self.wardrobe,
+                &self.settings,
+                o,
+                a,
+                self.hsv,
+                (&self.typing, self.fresh),
+                self.color_edit.as_ref(),
+            ),
+            None => (),
+        }
+        self.preview.paint_zoom_overlay(&mut self.canvas);
+    }
+
+    fn paint_right_pane(&mut self, i: usize, o: &Outfit, hit_start: usize) {
+        let p = &mut self.canvas;
+        let s = &self.settings;
+        let c = &self.all[i];
+        self.move_stage = None;
+        self.move_cards.clear();
+        self.wardrobe_cards.clear();
+        let dressable = !matches!(c.look, Look::Picture(_));
+        let char_filter = active_category(s, &self.all);
+        let filtered_chars: Vec<(usize, &Character)> = self
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, ch)| char_filter.is_none_or(|cat| ch.category == cat))
+            .collect();
+        if self.page == PAGE_CHARACTERS {
+            let rows = filtered_chars.len().div_ceil(5) as i32;
+            let max = (292 + rows * 141 - 13 + 16 - 640).max(0);
+            self.scroll_max = Some(max);
+            self.scroll = self.scroll.clamp(0, max);
+            for (pos, &(j, ch)) in filtered_chars.iter().enumerate() {
+                let x = 344 + pos as i32 % 5 * 121;
+                let y = 292 + pos as i32 / 5 * 141 - self.scroll;
+                if y + 128 <= CHAR_TOP || y >= 640 {
+                    continue;
+                }
+                p.panel(x, y, 108, 128, i == j);
+                let hit_h = (640 - y).min(128);
+                if hit_h > 0 {
+                    p.hit(x, y, 108, hit_h, Pick(j));
+                }
+                let ch_coat = s.coat_colors(&ch.id);
+                p.icon(ch, &ch.outfit, &self.wardrobe, &ch_coat, x + 54, y + 51, 85, 73);
+                p.text(-x - 54, y + 104, name(ch), 15, if i == j { RED } else { INK }, i == j);
+                if i == j {
+                    p.check(x + 93, y + 15)
+                }
+            }
+            p.cover_from(320, 84, CHAR_TOP, hit_start);
+            wardrobe::bar(p, 292, 616 - 292, self.scroll, max);
+        } else if self.page == PAGE_WARDROBE && dressable {
+            // 滚动的内容先画，再用标题栏盖住
+            let max = wardrobe::paint(
+                p,
+                c,
+                &self.wardrobe,
+                &self.sets,
+                s,
+                o,
+                self.slot,
+                self.head_group,
+                self.hovered_wardrobe,
+                &mut self.wardrobe_cards,
+                &mut self.scroll,
+            );
+            self.scroll_max = Some(max);
+            p.cover_from(320, 84, wardrobe::TOP, hit_start);
+            wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
+        } else if self.page == PAGE_WARDROBE {
+            self.scroll_max = Some(0);
+            self.scroll = 0;
+        } else if self.page == PAGE_ACTIONS {
+            let outline = (s.outline_width as f32, s.outline_rgb());
+            let coat = s.coat_colors(&c.id);
+            let (max, stage, cards) = actions::paint(
+                p,
+                c,
+                &self.wardrobe,
+                &self.moves,
+                &self.toys,
+                s,
+                o,
+                &coat,
+                outline,
+                self.hovered_move.as_deref(),
+                self.move_play.as_ref().map(MovePlay::id),
+                &mut self.scroll,
+            );
+            self.scroll_max = Some(max);
+            self.move_stage = stage;
+            self.move_cards = cards;
+            p.cover_from(320, 84, actions::TOP, hit_start);
+            wardrobe::bar(p, 148, 616 - 148, self.scroll, max);
+        } else {
+            let max = overflow_for(&self.footprints, self.macos_layout);
+            self.scroll_max = Some(max);
+            self.scroll = self.scroll.clamp(0, max);
+        }
+
         p.text(344, 113, ["选择角色", "我的衣柜", "动作", "设置"][self.page], 23, INK, true);
         match self.page {
             PAGE_CHARACTERS => {
@@ -421,23 +496,9 @@ impl Studio {
                 &self.autostart,
                 &self.shortcuts,
                 self.numeric_edit.as_mut(),
+                self.macos_layout,
             ),
         }
-        match self.popup {
-            Some(a) => wardrobe::popup(
-                p,
-                c,
-                &self.wardrobe,
-                s,
-                o,
-                a,
-                self.hsv,
-                (&self.typing, self.fresh),
-                self.color_edit.as_ref(),
-            ),
-            None => (),
-        }
-        self.preview.paint_zoom_overlay(p);
     }
 }
 pub fn logo(p: &mut Canvas, x: i32, y: i32) {
@@ -457,6 +518,7 @@ fn preferences(
     autostart: &crate::autostart::AutostartState,
     shortcuts: &Shortcuts,
     mut active: Option<&mut input::NumericEdit>,
+    macos: bool,
 ) {
     p.rect(683, 93, 253, 42, 12, EDGE);
     for (j, label) in ["跟随光标", "桌面宠物"].iter().enumerate() {
@@ -468,7 +530,7 @@ fn preferences(
         p.text(-x - 60, 114, label, 15, if on { RED } else { MUTED }, true);
         p.hit(x, 97, 121, 34, Follow(j == 0))
     }
-    wardrobe::bar(p, 150, 460, scroll * 46, overflow(footprints) * 46);
+    wardrobe::bar(p, 150, 460, scroll * 46, overflow_for(footprints, macos) * 46);
     let mut row = -scroll;
     for &(group, fields) in GROUPS {
         if (0..10).contains(&row) {
@@ -479,18 +541,19 @@ fn preferences(
                 p.button(648, y - 17, 144, "打开所在文件夹", OpenFolder, false);
                 p.button(804, y - 17, 112, "检查更新", active.then_some(CheckUpdate), false);
             } else if group == "快捷键" {
-                p.text(
-                    438,
-                    172 + 46 * row,
-                    "点击按键录制，Esc 取消 · Ctrl / Alt / Win + 按键，或 F1–F12",
-                    14,
-                    MUTED,
-                    false,
-                );
+                let hint = if macos {
+                    "点击按键录制，Esc 取消 · Ctrl / Option / Cmd + 按键，或 F1–F12"
+                } else {
+                    "点击按键录制，Esc 取消 · Ctrl / Alt / Win + 按键，或 F1–F12"
+                };
+                p.text(438, 172 + 46 * row, hint, 14, MUTED, false);
             }
         }
         row += 1;
         for &(f, label) in fields {
+            if !field_visible_for(f, macos) {
+                continue;
+            }
             let y = 172 + row * 46;
             let span = row_span(f, footprints);
             let tall = span >= 2;
@@ -706,7 +769,12 @@ fn preferences(
                         } else if !autostart.supported {
                             p.text_fit(565, y, 292, "当前系统暂不支持", 14, MUTED, false);
                         } else if autostart.disabled_by_system {
-                            p.text_fit(565, y, 292, "已在任务管理器中禁用", 14, MUTED, false);
+                            let label = if macos {
+                                "已在系统设置登录项中禁用"
+                            } else {
+                                "已在任务管理器中禁用"
+                            };
+                            p.text_fit(565, y, 292, label, 14, MUTED, false);
                         } else {
                             p.text_fit(565, y, 292, "登录时自动在后台运行", 14, MUTED, false);
                         }

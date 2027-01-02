@@ -1,8 +1,9 @@
-//! macOS 多显示器几何、Retina 缩放与 Cocoa ↔ `cat-core` 坐标换算。
+//! macOS 多显示器几何、Retina 缩放与 Cocoa ↔ `cat-core` / Y 向下道具坐标换算。
 //!
 //! Cocoa 全局桌面坐标（`NSEvent::mouseLocation`、`NSScreen::frame`/`visibleFrame`、
-//! `NSWindow` 原点）与 `cat-core` 一致，均采用逻辑点且 Y 轴向上，无需翻转 Y 轴；
-//! Retina 显示器仅在渲染层通过 `backingScaleFactor` 乘以物理像素倍率。
+//! `NSWindow` 原点）与 `cat-core` 一致，均采用逻辑点且 Y 轴向上；
+//! `Yarn`、脚印 `Steps` 与 `PetMenu` 使用 Y 轴向下的坐标系，通过 `(x, -y)` 严格对称映射，
+//! 与 `Scene::see_ball` / `Scene::ball_hit`（`dpi = 1.0`）保持零误差对齐。
 use super::Result;
 use crate::render::Frame;
 use crate::scene::Scene;
@@ -10,6 +11,7 @@ use cat_core::{
     math::{p2, P2},
     Screen,
 };
+use cat_effects::WorkArea;
 use cat_settings::{Settings, Store};
 use objc2_app_kit::NSScreen;
 use objc2_foundation::{MainThreadMarker, NSRect};
@@ -44,7 +46,6 @@ impl WindowLayout {
 }
 
 /// 为逻辑最大缩放 `max_cat_scale` 与屏幕倍率 `backing` 计算窗口和 Metal 纹理布局。
-/// 逻辑宽高取整点，保证在 1x / 2x / 3x Retina 屏幕上物理像素 1:1 对应且完整容纳画布。
 pub fn layout(max_cat_scale: f64, backing: f64) -> WindowLayout {
     let backing = if backing.is_finite() && backing >= 1.0 { backing } else { 1.0 };
     let base = Frame::new(max_cat_scale.max(0.36));
@@ -65,6 +66,25 @@ pub fn layout(max_cat_scale: f64, backing: f64) -> WindowLayout {
     }
 }
 
+/// Cocoa 逻辑点（Y 向上）→ Y 向下逻辑点（供 `Yarn`、`Steps`、`PetMenu`）。
+pub fn cocoa_to_ydown(pt: P2) -> (f64, f64) {
+    (pt.x, -pt.y)
+}
+
+/// Y 向下逻辑点 → Cocoa 逻辑点（Y 向上）。
+pub fn ydown_to_cocoa(x: f64, y: f64) -> P2 {
+    p2(x, -y)
+}
+
+/// Cocoa 可见工作区矩形（Y 向上）→ `cat_effects::WorkArea`（Y 向下）。
+pub fn visible_to_work_area(visible: NSRect) -> WorkArea {
+    let min_x = visible.origin.x;
+    let max_x = visible.origin.x + visible.size.width;
+    let min_y = visible.origin.y;
+    let max_y = visible.origin.y + visible.size.height;
+    WorkArea::new(min_x, -max_y, max_x, -min_y)
+}
+
 pub fn monitors(mtm: MainThreadMarker) -> Vec<Monitor> {
     let screens = NSScreen::screens(mtm);
     screens
@@ -73,29 +93,49 @@ pub fn monitors(mtm: MainThreadMarker) -> Vec<Monitor> {
         .collect()
 }
 
-/// 点所在屏幕（或最近屏幕）的 Retina 缩放倍率。
-pub fn scale_for_monitors(monitors: &[Monitor], pt: P2) -> f64 {
-    let mut best: Option<(f64, f64)> = None;
-    for m in monitors {
+/// 点所在屏幕（或最近屏幕）的索引。
+pub fn monitor_index_at(monitors: &[Monitor], pt: P2) -> Option<usize> {
+    let mut best: Option<(f64, usize)> = None;
+    for (idx, m) in monitors.iter().enumerate() {
         let min_x = m.frame.origin.x;
         let max_x = min_x + m.frame.size.width;
         let min_y = m.frame.origin.y;
         let max_y = min_y + m.frame.size.height;
         if pt.x >= min_x && pt.x <= max_x && pt.y >= min_y && pt.y <= max_y {
-            return m.backing.max(1.0);
+            return Some(idx);
         }
         let cx = pt.x.clamp(min_x, max_x);
         let cy = pt.y.clamp(min_y, max_y);
         let dist2 = (pt.x - cx).powi(2) + (pt.y - cy).powi(2);
         if best.is_none_or(|(d, _)| dist2 < d) {
-            best = Some((dist2, m.backing.max(1.0)));
+            best = Some((dist2, idx));
         }
     }
-    best.map_or(1.0, |(_, b)| b)
+    best.map(|(_, idx)| idx)
+}
+
+pub fn monitor_at(mtm: MainThreadMarker, pt: P2) -> Option<Monitor> {
+    let list = monitors(mtm);
+    monitor_index_at(&list, pt).map(|i| list[i])
+}
+
+/// 点所在屏幕（或最近屏幕）的 Retina 缩放倍率。
+pub fn scale_for_monitors(monitors: &[Monitor], pt: P2) -> f64 {
+    monitor_index_at(monitors, pt).map_or(1.0, |i| monitors[i].backing.max(1.0))
 }
 
 pub fn scale_at(mtm: MainThreadMarker, pt: P2) -> f64 {
     scale_for_monitors(&monitors(mtm), pt)
+}
+
+/// 多个 Cocoa 点是否都在同一块显示器上（供毛线球追逐判定）。
+pub fn same_screen(mtm: MainThreadMarker, points: &[P2]) -> bool {
+    let list = monitors(mtm);
+    if list.is_empty() || points.len() < 2 {
+        return true;
+    }
+    let first = monitor_index_at(&list, points[0]);
+    points[1..].iter().all(|&p| monitor_index_at(&list, p) == first)
 }
 
 pub fn work_areas_from_monitors(monitors: &[Monitor]) -> Vec<Screen> {
@@ -111,6 +151,18 @@ pub fn work_areas_from_monitors(monitors: &[Monitor]) -> Vec<Screen> {
 
 pub fn work_areas(mtm: MainThreadMarker) -> Vec<Screen> {
     work_areas_from_monitors(&monitors(mtm))
+}
+
+/// 喂食：在宠物（桌宠模式）或光标（跟随模式）所在屏幕可见区域内放下小鱼干。
+pub fn feed(mtm: MainThreadMarker, scene: &mut Scene, cursor: P2) -> Result<()> {
+    let anchor = scene.cat.home().unwrap_or(cursor);
+    let m = monitor_at(mtm, anchor).ok_or("找不到可用屏幕")?;
+    let area = Screen {
+        min: p2(m.visible.origin.x, m.visible.origin.y),
+        max: p2(m.visible.origin.x + m.visible.size.width, m.visible.origin.y + m.visible.size.height),
+    };
+    scene.offer(anchor, area);
+    Ok(())
 }
 
 /// 读取设置里保存的桌宠停放点（核心坐标，Y 向上；在 macOS 上直接对应 Cocoa 全局点）。
@@ -165,7 +217,6 @@ mod tests {
             let win = layout(max_cat, backing);
             assert_eq!(win.frame.size.0, (win.size_pt.0 * backing).round() as u32);
             assert_eq!(win.frame.size.1, (win.size_pt.1 * backing).round() as u32);
-            // 脚底相对窗口左下角的点位置应与渲染帧的像素脚底完全一致。
             let feet_from_bottom_px = f64::from(win.frame.size.1 - win.frame.feet.1);
             assert!((f64::from(win.frame.feet.0) / backing - win.feet_from_bottom_left_pt.0).abs() < 1e-6);
             assert!((feet_from_bottom_px / backing - win.feet_from_bottom_left_pt.1).abs() < 1e-6);
@@ -175,6 +226,23 @@ mod tests {
             assert!((rendered_feet_x - 500.25).abs() <= 0.5 / backing + 1e-6);
             assert!((rendered_feet_y - 320.75).abs() <= 0.5 / backing + 1e-6);
         }
+    }
+
+    #[test]
+    fn cocoa_ydown_roundtrip_and_work_area_match_scene_see_ball() {
+        let pt = p2(-340.5, 420.25);
+        let (x, y) = cocoa_to_ydown(pt);
+        assert_eq!(ydown_to_cocoa(x, y), pt);
+
+        let vis = rect(-1920.0, 40.0, 1920.0, 1015.0);
+        let wa = visible_to_work_area(vis);
+        assert_eq!(wa.left, -1920.0);
+        assert_eq!(wa.right, 0.0);
+        assert_eq!(wa.top, -1055.0);
+        assert_eq!(wa.bottom, -40.0);
+        // 与 Scene::see_ball 的 logical(x, y) = p2(x, -y) 对齐
+        assert_eq!(ydown_to_cocoa(wa.left, wa.bottom), p2(-1920.0, 40.0));
+        assert_eq!(ydown_to_cocoa(wa.right, wa.top), p2(0.0, 1055.0));
     }
 
     #[test]
@@ -193,11 +261,11 @@ mod tests {
 
         assert_eq!(scale_for_monitors(&screens, p2(400.0, 400.0)), 2.0);
         assert_eq!(scale_for_monitors(&screens, p2(-500.0, 500.0)), 1.0);
-        // 超出边界时取最近屏幕的缩放倍率。
         assert_eq!(scale_for_monitors(&screens, p2(-2200.0, 500.0)), 1.0);
         assert_eq!(scale_for_monitors(&screens, p2(1800.0, 500.0)), 2.0);
+        assert_eq!(monitor_index_at(&screens, p2(-500.0, 500.0)), Some(0));
+        assert_eq!(monitor_index_at(&screens, p2(400.0, 400.0)), Some(1));
 
-        // 模拟外接屏拔掉后，原本停在负坐标的桌宠应被安全拉回主屏可见区域（避开 Dock 和菜单栏）。
         let all = cat_core::builtins();
         let mut settings = Settings::default();
         settings.follow_cursor = false;

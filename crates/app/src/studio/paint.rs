@@ -16,6 +16,8 @@ pub const WHITE: u32 = 0xffffff;
 pub const TILE: u32 = 0xf6f1eb;
 /// 预览里会动的部分：左、上、宽、高（288×298，保持 < 300×300 局部刷新预算）。
 const STAGE: [f32; 4] = preview::STAGE_RECT;
+/// 右侧独立内容区（顶部标题栏 `0..69` 与左侧预览卡片 `24..312` 均不在此范围内）。
+pub const RIGHT_PANE: [f32; 4] = [320., 84., 640., 556.];
 /// 动作卡片在 240×220 核心画布上的固定取景框（含顶部兔耳/高帽蹦跳与底部扑跃影子留白）。
 pub const MOVE_CROP: [f32; 4] = [16., 14., 208., 192.];
 /// 一次画面更新要提交到窗口的局部区域：平时只更新左侧预览；播放动作卡片时额外附带该卡片画面区。
@@ -55,6 +57,10 @@ pub struct Canvas {
     expanded_stage: Option<Pixmap>,
     /// 复用单张动作卡片画面区缓冲，避免播放时按整窗大小拷贝或新建裁剪遮罩。
     move_buf: Option<Pixmap>,
+    /// 复用右侧滚动内容区缓冲，滚动时仅提交右侧脏区 + 左侧预览，避免整窗重画与整窗上传。
+    right_buf: Option<Pixmap>,
+    /// 局部重画右侧时暂存 `x >= 320, y < 84` 的顶栏像素，保证 `base` 永远与整窗重画逐像素一致。
+    top_backup: Vec<u8>,
     icons: HashMap<(String, bool, String), (Vec<(String, u32)>, Pixmap)>,
     /// 动作卡片静止态缩略图缓存（仅在角色、服装、毛色、描边或缩放变化时重新生成）。
     pub move_thumbs: HashMap<(String, String, u32, Option<u32>, String), (Vec<(String, u32)>, Pixmap)>,
@@ -120,6 +126,8 @@ impl Canvas {
             stage: stage(scale)?,
             expanded_stage: None,
             move_buf: None,
+            right_buf: None,
+            top_backup: Vec::new(),
             base,
             scale,
             font: font(false)?,
@@ -176,6 +184,8 @@ impl Canvas {
         self.stage = stage;
         self.expanded_stage = None;
         self.move_buf = None;
+        self.right_buf = None;
+        self.top_backup.clear();
         self.move_thumbs.clear();
         self.garments.clear();
         self.scale = scale;
@@ -266,15 +276,61 @@ impl Canvas {
         let path = rounded([l, t, w, h], 6., 6.);
         self.base.fill_path(&path, &Paint { shader, ..Default::default() }, FillRule::Winding, ts, None)
     }
-    /// 盖住 `y` 以上滚出去的内容，也不再响应点击。
-    pub fn cover(&mut self, x: i32, y: i32) {
-        self.rect(x, 0, 960 - x, y, 0, PAPER);
-        self.hits.retain_mut(|(r, _)| {
+    /// 右侧独立内容区在当前像素画布上的精确整数矩形。
+    pub fn right_pane_bounds(&self) -> (i32, i32, u32, u32) {
+        let x0 = (RIGHT_PANE[0] * self.scale).floor() as i32;
+        let y0 = (RIGHT_PANE[1] * self.scale).floor() as i32;
+        let w = self.base.width().saturating_sub(x0 as u32);
+        let h = self.base.height().saturating_sub(y0 as u32);
+        (x0, y0, w, h)
+    }
+    /// 局部重画右侧内容前备份 `x >= 320, y < 84` 顶部导航条像素。
+    pub fn save_right_top(&mut self) {
+        let (x0, y0, w, _) = self.right_pane_bounds();
+        let rows = y0.max(0) as usize;
+        let row_bytes = w as usize * 4;
+        let stride = self.base.width() as usize * 4;
+        let start = x0 as usize * 4;
+        self.top_backup.resize(rows * row_bytes, 0);
+        for (dst, src) in
+            self.top_backup.chunks_exact_mut(row_bytes).zip(self.base.data().chunks_exact(stride).take(rows))
+        {
+            dst.copy_from_slice(&src[start..start + row_bytes]);
+        }
+    }
+    /// 局部重画右侧内容后还原 `x >= 320, y < 84` 顶部导航条像素。
+    pub fn restore_right_top(&mut self) {
+        let (x0, y0, w, _) = self.right_pane_bounds();
+        let rows = y0.max(0) as usize;
+        let row_bytes = w as usize * 4;
+        let stride = self.base.width() as usize * 4;
+        let start = x0 as usize * 4;
+        if self.top_backup.len() != rows * row_bytes {
+            return;
+        }
+        for (src, dst) in
+            self.top_backup.chunks_exact(row_bytes).zip(self.base.data_mut().chunks_exact_mut(stride).take(rows))
+        {
+            dst[start..start + row_bytes].copy_from_slice(src);
+        }
+    }
+    /// 盖住 `y0..y` 区间内滚出去的内容，并裁剪从 `hit_start` 起新注册的命中区。
+    pub fn cover_from(&mut self, x: i32, y0: i32, y: i32, hit_start: usize) {
+        if y > y0 {
+            self.rect(x, y0, 960 - x, y - y0, 0, PAPER);
+        }
+        let mut idx = hit_start;
+        while idx < self.hits.len() {
+            let r = &mut self.hits[idx].0;
             let cut = (y - r.y).max(0);
             r.y += cut;
             r.h -= cut;
-            r.h > 0
-        })
+            if r.h <= 0 {
+                self.hits.remove(idx);
+            } else {
+                idx += 1;
+            }
+        }
     }
     pub fn button(&mut self, x: i32, y: i32, w: i32, s: &str, action: impl Into<Option<Action>>, on: bool) {
         self.panel(x, y, w, 34, false);
@@ -596,7 +652,10 @@ impl Canvas {
         let ch = ch.min(h.saturating_sub(u)).max(1);
         pixmap(image::imageops::crop_imm(&img, l, u, cw, ch).to_image())
     }
-    /// 画出可互动预览里的角色（支持标准左侧舞台与放大预览弹层）；播放动作卡片时仅额外更新该卡片的局部画面区。
+    /// 画出可互动预览里的角色（支持标准左侧舞台与放大预览弹层）；
+    /// - `full = true`：提交整窗画面；
+    /// - `right_dirty = true`：仅提交左侧预览舞台 + 右侧内容区（滚动时零整窗拷贝，左侧完全独立）；
+    /// - 否则：仅提交左侧预览舞台，若动作页正在播放卡片则附带该卡片局部区。
     #[allow(clippy::too_many_arguments)]
     pub fn animate_preview(
         &mut self,
@@ -608,6 +667,7 @@ impl Canvas {
         outline: (f32, Option<[f32; 3]>),
         active_move: Option<(&cat_core::IdleMove, Rect, i32, f32)>,
         full: bool,
+        right_dirty: bool,
     ) -> Patches<'_> {
         let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
         let zoomed = preview.zoomed();
@@ -645,8 +705,8 @@ impl Canvas {
             })
         };
 
-        let buf = if expanded { self.expanded_stage.as_ref().unwrap_or(&self.stage) } else { &self.stage };
         if full {
+            let buf = if expanded { self.expanded_stage.as_ref().unwrap_or(&self.stage) } else { &self.stage };
             self.frame.data_mut().copy_from_slice(self.base.data());
             self.frame.draw_pixmap(x, y, buf.as_ref(), &copy, Transform::identity(), None);
             if let (Some((cx, cy)), Some(card)) = (card_pos, self.move_buf.as_ref()) {
@@ -654,6 +714,25 @@ impl Canvas {
             }
             return Patches { main: (0, 0, &self.frame), extra: None };
         }
+
+        if right_dirty && !zoomed {
+            let (rx, ry, rw, rh) = self.right_pane_bounds();
+            let reuse = self.right_buf.as_ref().is_some_and(|b| b.width() == rw && b.height() == rh);
+            if !reuse {
+                self.right_buf = Pixmap::new(rw, rh);
+            }
+            if let Some(rb) = self.right_buf.as_mut() {
+                copy_background(rb, &self.base, rx, ry);
+                if let (Some((cx, cy)), Some(card)) = (card_pos, self.move_buf.as_ref()) {
+                    rb.draw_pixmap(cx - rx, cy - ry, card.as_ref(), &copy, Transform::identity(), None);
+                }
+            }
+            let buf = if expanded { self.expanded_stage.as_ref().unwrap_or(&self.stage) } else { &self.stage };
+            let extra = self.right_buf.as_ref().map(|rb| (rx, ry, rb));
+            return Patches { main: (x, y, buf), extra };
+        }
+
+        let buf = if expanded { self.expanded_stage.as_ref().unwrap_or(&self.stage) } else { &self.stage };
         let extra = card_pos.and_then(|(cx, cy)| self.move_buf.as_ref().map(|buf| (cx, cy, buf)));
         Patches { main: (x, y, buf), extra }
     }

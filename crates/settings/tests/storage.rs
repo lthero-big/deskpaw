@@ -13,7 +13,15 @@ fn defaults_and_limits() -> io::Result<()> {
     let s = store.settings();
     assert_eq!(s.selected, "midnight");
     assert_eq!(s.toy, Plaything::Yarn);
-    assert!(s.enabled && s.hide_pointer && s.show_dot && !s.step_aside && s.hide_fullscreen && s.naps && !s.sounds);
+    assert!(
+        s.enabled
+            && s.hide_pointer == !cfg!(target_os = "macos")
+            && s.show_dot
+            && !s.step_aside
+            && s.hide_fullscreen
+            && s.naps
+            && !s.sounds
+    );
     assert_eq!((s.size, s.opacity, s.follow_speed, s.drag_speed(), s.sound_volume), (72., 1., 24., 40., 0.5));
     store.update(|s| {
         s.size = 0.;

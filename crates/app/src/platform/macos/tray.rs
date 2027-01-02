@@ -1,5 +1,6 @@
-//! macOS 顶部菜单栏图标（`NSStatusItem`）与阶段一精简菜单。
+//! macOS 顶部菜单栏图标（`NSStatusItem`）与完整菜单（与 `crate::menu::Menu` 对齐）。
 use super::Result;
+use crate::menu::{self, Menu};
 use image::{ImageBuffer, ImageFormat, Rgba};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -8,22 +9,14 @@ use objc2_app_kit::{
     NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuDelegate, NSMenuItem,
     NSSquareStatusItemLength, NSStatusBar, NSStatusItem,
 };
-use objc2_foundation::{ns_string, MainThreadMarker, NSData, NSObject, NSObjectProtocol, NSSize};
+use objc2_foundation::{ns_string, MainThreadMarker, NSData, NSObject, NSObjectProtocol, NSSize, NSString};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::Cursor;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrayCommand {
-    ToggleEnabled,
-    ToggleFollow,
-    RandomOutfit,
-    Quit,
-}
-
 #[derive(Default)]
 struct TrayTargetIvars {
-    commands: RefCell<VecDeque<TrayCommand>>,
+    commands: RefCell<VecDeque<usize>>,
     menu_open: Cell<bool>,
 }
 
@@ -48,24 +41,49 @@ define_class!(
     }
 
     impl DeskPawTrayTarget {
+        #[unsafe(method(onStudio:))]
+        fn on_studio(&self, _sender: Option<&AnyObject>) {
+            self.ivars().commands.borrow_mut().push_back(menu::STUDIO);
+        }
+
         #[unsafe(method(onEnable:))]
         fn on_enable(&self, _sender: Option<&AnyObject>) {
-            self.ivars().commands.borrow_mut().push_back(TrayCommand::ToggleEnabled);
+            self.ivars().commands.borrow_mut().push_back(menu::ENABLE);
         }
 
         #[unsafe(method(onFollow:))]
         fn on_follow(&self, _sender: Option<&AnyObject>) {
-            self.ivars().commands.borrow_mut().push_back(TrayCommand::ToggleFollow);
+            self.ivars().commands.borrow_mut().push_back(menu::FOLLOW);
+        }
+
+        #[unsafe(method(onFeed:))]
+        fn on_feed(&self, _sender: Option<&AnyObject>) {
+            self.ivars().commands.borrow_mut().push_back(menu::FEED);
+        }
+
+        #[unsafe(method(onBall:))]
+        fn on_ball(&self, _sender: Option<&AnyObject>) {
+            self.ivars().commands.borrow_mut().push_back(menu::BALL);
         }
 
         #[unsafe(method(onRandomOutfit:))]
         fn on_random_outfit(&self, _sender: Option<&AnyObject>) {
-            self.ivars().commands.borrow_mut().push_back(TrayCommand::RandomOutfit);
+            self.ivars().commands.borrow_mut().push_back(menu::RANDOM);
+        }
+
+        #[unsafe(method(onUpdate:))]
+        fn on_update(&self, _sender: Option<&AnyObject>) {
+            self.ivars().commands.borrow_mut().push_back(menu::UPDATE);
+        }
+
+        #[unsafe(method(onContent:))]
+        fn on_content(&self, _sender: Option<&AnyObject>) {
+            self.ivars().commands.borrow_mut().push_back(menu::CONTENT);
         }
 
         #[unsafe(method(onQuit:))]
         fn on_quit(&self, _sender: Option<&AnyObject>) {
-            self.ivars().commands.borrow_mut().push_back(TrayCommand::Quit);
+            self.ivars().commands.borrow_mut().push_back(menu::EXIT);
         }
     }
 );
@@ -83,7 +101,14 @@ pub struct Tray {
     target: Retained<DeskPawTrayTarget>,
     enable_item: Retained<NSMenuItem>,
     follow_item: Retained<NSMenuItem>,
+    feed_item: Retained<NSMenuItem>,
+    ball_item: Retained<NSMenuItem>,
     random_item: Retained<NSMenuItem>,
+    update_sep: Retained<NSMenuItem>,
+    update_item: Retained<NSMenuItem>,
+    content_item: Retained<NSMenuItem>,
+    last_ball: Cell<bool>,
+    last_content: RefCell<Option<&'static str>>,
 }
 
 impl Tray {
@@ -102,11 +127,11 @@ impl Tray {
         }
 
         let target = DeskPawTrayTarget::new(mtm);
-        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("DeskPaw"));
-        menu.setAutoenablesItems(false);
-        menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+        let ns_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("DeskPaw"));
+        ns_menu.setAutoenablesItems(false);
+        ns_menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
 
-        let make_item = |title: &objc2_foundation::NSString, action: objc2::runtime::Sel| -> Retained<NSMenuItem> {
+        let make_item = |title: &NSString, action: objc2::runtime::Sel| -> Retained<NSMenuItem> {
             let mi = unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     NSMenuItem::alloc(mtm),
@@ -119,39 +144,76 @@ impl Tray {
             mi
         };
 
+        let studio_item = make_item(ns_string!("设置…"), sel!(onStudio:));
         let enable_item = make_item(ns_string!("启用桌宠"), sel!(onEnable:));
         let follow_item = make_item(ns_string!("跟随光标"), sel!(onFollow:));
+        let feed_item = make_item(ns_string!("喂食"), sel!(onFeed:));
+        let ball_item = make_item(ns_string!("扔出毛线球"), sel!(onBall:));
         let random_item = make_item(ns_string!("随机换装"), sel!(onRandomOutfit:));
-        let stage2_item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(mtm),
-                ns_string!("设置窗口（阶段二补齐）"),
-                None,
-                ns_string!(""),
-            )
-        };
-        stage2_item.setEnabled(false);
+        let update_sep = NSMenuItem::separatorItem(mtm);
+        let update_item = make_item(ns_string!("重启更新"), sel!(onUpdate:));
+        let content_item = make_item(ns_string!("更新内容"), sel!(onContent:));
+        update_sep.setHidden(true);
+        update_item.setHidden(true);
+        content_item.setHidden(true);
         let quit_item = make_item(ns_string!("退出"), sel!(onQuit:));
 
-        menu.addItem(&enable_item);
-        menu.addItem(&follow_item);
-        menu.addItem(&random_item);
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        menu.addItem(&stage2_item);
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        menu.addItem(&quit_item);
-        item.setMenu(Some(&menu));
+        ns_menu.addItem(&studio_item);
+        ns_menu.addItem(&enable_item);
+        ns_menu.addItem(&follow_item);
+        ns_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        ns_menu.addItem(&feed_item);
+        ns_menu.addItem(&ball_item);
+        ns_menu.addItem(&random_item);
+        ns_menu.addItem(&update_sep);
+        ns_menu.addItem(&update_item);
+        ns_menu.addItem(&content_item);
+        ns_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        ns_menu.addItem(&quit_item);
+        item.setMenu(Some(&ns_menu));
 
-        Ok(Self { item, _menu: menu, target, enable_item, follow_item, random_item })
+        Ok(Self {
+            item,
+            _menu: ns_menu,
+            target,
+            enable_item,
+            follow_item,
+            feed_item,
+            ball_item,
+            random_item,
+            update_sep,
+            update_item,
+            content_item,
+            last_ball: Cell::new(false),
+            last_content: RefCell::new(None),
+        })
     }
 
-    pub fn sync(&self, enabled: bool, follow: bool, can_dress: bool) {
-        self.enable_item.setState(if enabled { NSControlStateValueOn } else { NSControlStateValueOff });
-        self.follow_item.setState(if follow { NSControlStateValueOn } else { NSControlStateValueOff });
-        self.random_item.setEnabled(enabled && can_dress);
+    pub fn sync(&self, state: Menu, content_action: Option<&'static str>) {
+        self.enable_item.setState(if state.enabled { NSControlStateValueOn } else { NSControlStateValueOff });
+        self.follow_item.setState(if state.follow { NSControlStateValueOn } else { NSControlStateValueOff });
+        self.feed_item.setEnabled(state.enabled && !state.feeding);
+        self.ball_item.setEnabled(state.enabled);
+        if self.last_ball.replace(state.ball) != state.ball {
+            self.ball_item.setTitle(if state.ball { ns_string!("收起毛线球") } else { ns_string!("扔出毛线球") });
+        }
+        self.random_item.setEnabled(state.enabled && state.dress);
+
+        self.update_item.setHidden(!state.ready);
+        let mut last_ct = self.last_content.borrow_mut();
+        if *last_ct != content_action {
+            *last_ct = content_action;
+            if let Some(label) = content_action {
+                self.content_item.setTitle(&NSString::from_str(label));
+                self.content_item.setHidden(false);
+            } else {
+                self.content_item.setHidden(true);
+            }
+        }
+        self.update_sep.setHidden(!state.ready && content_action.is_none());
     }
 
-    pub fn take_commands(&self) -> Vec<TrayCommand> {
+    pub fn take_commands(&self) -> Vec<usize> {
         self.target.ivars().commands.borrow_mut().drain(..).collect()
     }
 

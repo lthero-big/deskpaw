@@ -1,13 +1,16 @@
-//! macOS 透明、置顶、不抢焦点的原生 `NSPanel` 悬浮窗与 `CAMetalLayer` 视图。
+//! macOS 透明、置顶、不抢焦点的原生 `NSPanel` 悬浮窗：`Overlay`（Metal 宠物窗）与 `SpritePanel`（道具/圆点/提醒卡）。
+use super::bitmap;
 use super::desktop::WindowLayout;
 use super::Result;
 use objc2::rc::Retained;
 use objc2::MainThreadOnly;
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSPanel, NSStatusWindowLevel, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSPanel, NSStatusWindowLevel, NSView, NSWindowCollectionBehavior,
+    NSWindowOrderingMode, NSWindowStyleMask,
 };
+use objc2_core_graphics::CGImage;
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
-use objc2_quartz_core::CAMetalLayer;
+use objc2_quartz_core::{CALayer, CAMetalLayer};
 use std::cell::Cell;
 use std::ffi::c_void;
 
@@ -35,9 +38,9 @@ impl Overlay {
             NSBackingStoreType::Buffered,
             false,
         );
-        // 由 Rust 的 `Retained<NSPanel>` 管理生命周期，关闭时不额外 release。
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setFloatingPanel(true);
+        panel.setBecomesKeyOnlyIfNeeded(true);
         panel.setHidesOnDeactivate(false);
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -53,7 +56,6 @@ impl Overlay {
         panel.setMovableByWindowBackground(false);
         panel.setIgnoresMouseEvents(true);
 
-        // 先设 layer 再设 wantsLayer = true，构成标准 layer-hosting view，保证 AppKit 不替换 CAMetalLayer。
         let view = NSView::initWithFrame(
             NSView::alloc(mtm),
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(layout.size_pt.0, layout.size_pt.1)),
@@ -77,6 +79,10 @@ impl Overlay {
             interactive: Cell::new(false),
             visible: Cell::new(false),
         })
+    }
+
+    pub fn window_number(&self) -> isize {
+        self.panel.windowNumber()
     }
 
     /// 供 `wgpu::SurfaceTargetUnsafe::CoreAnimationLayer` 使用的裸指针。
@@ -140,6 +146,104 @@ impl Overlay {
 }
 
 impl Drop for Overlay {
+    fn drop(&mut self) {
+        self.panel.orderOut(None);
+        self.panel.close();
+    }
+}
+
+/// 轻量级透明位图悬浮窗（供小鱼干、毛线球、点击圆点使用）。
+pub struct SpritePanel {
+    panel: Retained<NSPanel>,
+    layer: Retained<CALayer>,
+    frame: Cell<Option<NSRect>>,
+    visible: Cell<bool>,
+}
+
+impl SpritePanel {
+    pub fn new(mtm: MainThreadMarker, click_through: bool, level: isize) -> Self {
+        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(16.0, 16.0));
+        let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
+        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+            NSPanel::alloc(mtm),
+            rect,
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel.setFloatingPanel(true);
+        panel.setBecomesKeyOnlyIfNeeded(true);
+        panel.setHidesOnDeactivate(false);
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(false);
+        panel.setLevel(level);
+        panel.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
+        panel.setMovable(false);
+        panel.setMovableByWindowBackground(false);
+        panel.setIgnoresMouseEvents(click_through);
+
+        let view = NSView::initWithFrame(NSView::alloc(mtm), rect);
+        let layer = CALayer::new();
+        layer.setOpaque(false);
+        layer.setBackgroundColor(None);
+        view.setLayer(Some(&layer));
+        view.setWantsLayer(true);
+        panel.setContentView(Some(&view));
+
+        Self { panel, layer, frame: Cell::new(None), visible: Cell::new(false) }
+    }
+
+    pub fn window_number(&self) -> isize {
+        self.panel.windowNumber()
+    }
+
+    pub fn set_image(&self, image: &CGImage, backing: f64) {
+        bitmap::without_actions(|| {
+            self.layer.setContentsScale(backing);
+            bitmap::set_layer_image(&self.layer, image);
+        });
+    }
+
+    pub fn place(&self, origin: (f64, f64), size_pt: (f64, f64)) {
+        let next = NSRect::new(NSPoint::new(origin.0, origin.1), NSSize::new(size_pt.0, size_pt.1));
+        if self.frame.get() != Some(next) {
+            self.panel.setFrame_display(next, false);
+            self.frame.set(Some(next));
+        }
+    }
+
+    pub fn show_below(&self, anchor_window: isize) {
+        self.panel.orderWindow_relativeTo(NSWindowOrderingMode::Below, anchor_window);
+        self.visible.set(true);
+    }
+
+    pub fn show_front(&self) {
+        if !self.visible.get() {
+            self.panel.orderFrontRegardless();
+            self.visible.set(true);
+        }
+    }
+
+    pub fn hide(&self) {
+        if self.visible.get() {
+            self.panel.orderOut(None);
+            self.visible.set(false);
+        }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible.get()
+    }
+}
+
+impl Drop for SpritePanel {
     fn drop(&mut self) {
         self.panel.orderOut(None);
         self.panel.close();

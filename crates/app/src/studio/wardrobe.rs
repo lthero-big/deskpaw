@@ -178,6 +178,10 @@ pub fn paint(
         let (x, y) = (344 + j as i32 % 5 * 121, cards + j as i32 / 5 * 148);
         let item = j.checked_sub(1).map(|i| items[i]);
         let picked = item.map(|v| &v.1.id) == on.as_ref().map(|v| &v.0.id);
+        let act = Wear(slot, item.filter(|_| !picked).map(|v| v.0));
+        if y + 136 <= TOP {
+            continue;
+        }
         let z = if picked { 2 } else { 1 };
         p.rect(x - z, y - z, 108 + 2 * z, 136 + 2 * z, 12 + z, if picked { RED } else { EDGE });
         p.rect(x, y, 108, 136, 12, if picked { PALE } else { WHITE });
@@ -205,7 +209,6 @@ pub fn paint(
         if picked {
             p.check(x + 91, y + 17)
         }
-        let act = Wear(slot, item.filter(|_| !picked).map(|v| v.0));
         let clip_top = y.max(TOP);
         let clip_bot = (y + 136).min(640);
         if clip_bot > clip_top && !picked {
@@ -253,6 +256,9 @@ fn draw_tabs(
 ) {
     for (i, slot) in Slot::ALL.into_iter().enumerate() {
         let (x, y) = (344 + i as i32 % 4 * 150, tabs + i as i32 / 4 * 52);
+        if y + 48 <= TOP {
+            continue;
+        }
         if i == tab {
             p.rect(x, y, 142, 48, 13, PALE)
         }
@@ -270,6 +276,9 @@ fn draw_tabs(
     }
     let i = SETS_TAB;
     let (x, y) = (344 + i as i32 % 4 * 150, tabs + i as i32 / 4 * 52);
+    if y + 48 <= TOP {
+        return;
+    }
     if i == tab {
         p.rect(x, y, 142, 48, 13, PALE)
     }

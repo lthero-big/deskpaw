@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[path = "../../src/bin/update-demo/plain_http.rs"]
 mod plain_http;
 #[path = "../../src/bin/update-test-server/server.rs"]
@@ -20,11 +20,13 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 被测的真实客户端：Windows 上是 WinHTTP。
+/// 被测的真实客户端：Windows 上是 WinHTTP，macOS 上是 NSURLSession。
 pub fn client(idle: Duration) -> Box<dyn Http> {
     #[cfg(windows)]
     return Box::new(cat_update::WinHttp::new(idle));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return Box::new(cat_update::MacHttp::new(idle));
+    #[cfg(not(any(windows, target_os = "macos")))]
     return Box::new(plain_http::PlainHttp::new(idle));
 }
 

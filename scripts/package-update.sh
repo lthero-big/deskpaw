@@ -4,17 +4,18 @@
 #   openssl genpkey -algorithm ed25519 -out <仓库外的路径>/update.pem    生成私钥（只做一次）
 #   scripts/package-update.sh --key <私钥> --public-key                 输出公钥，填进程序
 #   scripts/package-update.sh --key <私钥> --app <标识> --version <x.y.z> --exe <文件> --out <目录>
+#   scripts/package-update.sh --key <私钥> --app deskpaw-macos-arm64 --version <x.y.z> --bundle <DeskPaw.app> --out <目录>
 #
 # 把输出目录里的两个文件都传到同一个 Release。脚本不联网，不发布。
 set -euo pipefail
 
 die() { echo "错误：$*" >&2; exit 1; }
 
-inventory= key= app= version= exe= out= minimum= show_public=
+inventory= key= app= version= exe= bundle= out= minimum= show_public=
 while (($#)); do
   case $1 in
     --public-key) show_public=1; shift ;;
-    --inventory|--key|--app|--version|--exe|--out|--minimum) (($# >= 2)) || die "$1 缺少参数"; declare "${1#--}=$2"; shift 2 ;;
+    --inventory|--key|--app|--version|--exe|--bundle|--out|--minimum) (($# >= 2)) || die "$1 缺少参数"; declare "${1#--}=$2"; shift 2 ;;
     *) die "未知参数 $1" ;;
   esac
 done
@@ -35,7 +36,6 @@ if [[ $show_public ]]; then echo "$public"; exit; fi
 
 [[ $app =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || die "--app 只能包含字母、数字、- 和 _"
 [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "--version 应为 x.y.z"
-[[ -s $exe ]] || die "找不到程序文件，用 --exe 指定"
 [[ $out ]] || die "用 --out 指定输出目录"
 
 mkdir -p -- "$out"
@@ -45,7 +45,15 @@ trap 'rm -rf -- "$work"' EXIT
 file=$app-$version.exe
 manifest=update.manifest
 extra=
-if [[ $minimum ]]; then
+if [[ $bundle ]]; then
+  [[ -d $bundle && $(basename -- "$bundle") == *.app ]] || die "找不到有效的 .app 包，用 --bundle 指定"
+  file=$app-$version.tar.gz
+  manifest=update-macos-arm64.manifest
+  bundle_parent=$(dirname -- "$bundle")
+  bundle_name=$(basename -- "$bundle")
+  COPYFILE_DISABLE=1 tar -czf "$out/$file" -C "$bundle_parent" "$bundle_name"
+elif [[ $minimum ]]; then
+  [[ -s $exe ]] || die "找不到程序文件，用 --exe 指定"
   [[ $app == deskpaw-content && $minimum =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "内容包需要有效的最低程序版本"
   file=$app-$version.paw
   manifest=content.manifest
@@ -53,13 +61,30 @@ if [[ $minimum ]]; then
   if [[ $inventory ]]; then
     extra+=',"inventory":'$(cat "$inventory")
   fi
+  cp -- "$exe" "$out/$file"
+else
+  [[ -s $exe ]] || die "找不到程序文件，用 --exe 指定"
+  cp -- "$exe" "$out/$file"
 fi
-cp -- "$exe" "$out/$file"
-size=$(stat -c %s -- "$out/$file")
-sha256=$(sha256sum <"$out/$file" | cut -d' ' -f1)
+file_size() {
+  if stat -c %s -- "$1" >/dev/null 2>&1; then
+    stat -c %s -- "$1"
+  else
+    stat -f %z -- "$1"
+  fi
+}
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum <"$1" | cut -d' ' -f1
+  else
+    shasum -a 256 <"$1" | cut -d' ' -f1
+  fi
+}
+size=$(file_size "$out/$file")
+sha256=$(sha256_file "$out/$file")
 printf '{"app":"%s","version":"%s","file":"%s","size":%s,"sha256":"%s"%s}\n' \
   "$app" "$version" "$file" "$size" "$sha256" "$extra" >"$work/payload"
-(( $(stat -c %s "$work/payload") + 129 <= 16384 )) || die "清单过大"
+(( $(file_size "$work/payload") + 129 <= 16384 )) || die "清单过大"
 openssl pkeyutl -sign -rawin -inkey "$key" -in "$work/payload" -out "$work/signature"
 { hex <"$work/signature"; echo; cat "$work/payload"; } >"$out/$manifest"
 

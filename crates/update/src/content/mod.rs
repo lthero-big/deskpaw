@@ -131,10 +131,16 @@ pub enum Status {
 
 impl Store {
     /// config.current 是软件版本。内容版本单独比较。
-    pub fn new(mut config: Config, builtin: Version) -> Result<Self> {
+    pub fn new(config: Config, builtin: Version) -> Result<Self> {
+        let dir = config.exe.with_extension("content");
+        Self::new_in(config, dir, builtin)
+    }
+
+    /// 指定独立的内容包存储目录（macOS 放在 `~/Library/Application Support/DeskPaw/content`，避免污染 `.app` 签名）。
+    pub fn new_in(mut config: Config, dir: PathBuf, builtin: Version) -> Result<Self> {
         config.app = PURPOSE.into();
         let mut updater = Updater::new(config)?;
-        updater.dir = updater.config.exe.with_extension("content");
+        updater.dir = dir;
         Ok(Self { updater, builtin })
     }
 
@@ -188,8 +194,11 @@ impl Store {
         let target = if self.updater.dir.is_dir() {
             self.updater.dir.as_path()
         } else {
-            self.updater.config.exe.parent().unwrap()
+            self.updater.dir.parent().unwrap_or_else(|| self.updater.config.exe.parent().unwrap())
         };
+        if !target.exists() {
+            files::writable(fs::create_dir_all(target), target)?;
+        }
         let probe = target.join(format!(".content-probe-{}", std::process::id()));
         let created = OpenOptions::new().write(true).create(true).truncate(true).open(&probe).map(drop);
         files::writable(created.and_then(|()| fs::remove_file(&probe)), target)

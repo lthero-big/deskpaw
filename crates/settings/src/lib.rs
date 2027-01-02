@@ -236,7 +236,8 @@ impl Default for Settings {
             size: 72.,
             opacity: 1.,
             follow_speed: 24.,
-            hide_pointer: true,
+            // macOS 默认保留系统鼠标箭头，隐藏箭头作为可选功能由用户主动开启。
+            hide_pointer: !cfg!(target_os = "macos"),
             show_dot: true,
             step_aside: false,
             hide_fullscreen: true,

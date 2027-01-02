@@ -110,7 +110,8 @@ fn requests_carry_nothing_about_the_user() {
         for header in lines {
             let (name, value) = header.split_once(": ").unwrap();
             match name.to_ascii_lowercase().as_str() {
-                "host" | "connection" | "accept" => {}
+                "host" | "connection" | "accept" | "accept-encoding" => {}
+                "accept-language" if cfg!(target_os = "macos") && value.trim().is_empty() => {}
                 "user-agent" => assert_eq!(value, "updater"),
                 _ => panic!("多余的请求头：{header}"),
             }

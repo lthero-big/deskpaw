@@ -3,14 +3,20 @@
 //! 所有工作文件都在程序旁边的 `<程序名>.update` 目录里，与程序同一个磁盘，替换只需改名。
 //! 所有函数都会阻塞，请在后台线程调用。
 
+pub mod bundle;
 pub mod content;
 mod error;
 mod files;
+#[cfg(target_os = "macos")]
+mod macos_http;
 mod manifest;
 #[cfg(windows)]
 mod winhttp;
 
+pub use bundle::bundle_root;
 pub use error::{Error, Result};
+#[cfg(target_os = "macos")]
+pub use macos_http::MacHttp;
 pub use manifest::{parse_public_key, Version};
 #[cfg(windows)]
 pub use winhttp::WinHttp;
@@ -29,6 +35,8 @@ use std::{
 
 /// 服务器上清单的文件名，由 `scripts/package-update.sh` 生成。
 pub const MANIFEST: &str = "update.manifest";
+/// macOS Apple Silicon 整包更新清单文件名，与 Windows `update.manifest` 隔离。
+pub const MACOS_ARM64_MANIFEST: &str = "update-macos-arm64.manifest";
 const MANIFEST_LIMIT: usize = 16 * 1024;
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -112,6 +120,9 @@ pub struct Updater {
     config: Config,
     key: VerifyingKey,
     dir: PathBuf,
+    manifest_name: String,
+    /// 若 `config.exe` 位于 macOS `<Name>.app/Contents/MacOS/<exe>` 内，则以整包 `.app` 方式替换与回滚。
+    bundle: Option<PathBuf>,
 }
 
 impl Updater {
@@ -124,8 +135,28 @@ impl Updater {
         if config.exe.file_name().is_none() || !config.exe.is_absolute() {
             return Err(Error::BadConfig("程序路径必须是绝对路径"));
         }
-        let dir = config.exe.with_extension("update");
-        Ok(Self { config, key, dir })
+        let bundle = bundle::bundle_root(&config.exe);
+        let dir = bundle.as_deref().unwrap_or(&config.exe).with_extension("update");
+        Ok(Self { config, key, dir, manifest_name: MANIFEST.into(), bundle })
+    }
+
+    /// 指定远程清单文件名（例如 macOS 使用 `MACOS_ARM64_MANIFEST`）。
+    pub fn with_manifest(mut self, name: impl Into<String>) -> Self {
+        self.manifest_name = name.into();
+        self
+    }
+
+    fn staged_file_name(&self) -> &'static str {
+        if self.bundle.is_some() {
+            "new.tar.gz"
+        } else {
+            "new.exe"
+        }
+    }
+
+    fn exe_rel_in_bundle(&self) -> Option<PathBuf> {
+        let app = self.bundle.as_deref()?;
+        self.config.exe.strip_prefix(app).ok().map(Path::to_path_buf)
     }
 
     fn fetch_manifest(&self, http: &dyn Http, name: &str) -> Result<(Vec<u8>, Manifest)> {
@@ -147,7 +178,7 @@ impl Updater {
         if let Some(pending) = state.pending {
             return Ok(Check::AwaitingConfirm(pending.to));
         }
-        let (signed, manifest) = self.fetch_manifest(http, MANIFEST)?;
+        let (signed, manifest) = self.fetch_manifest(http, &self.manifest_name)?;
         Ok(if manifest.version <= self.config.current {
             Check::UpToDate
         } else if state.skipped.contains(&manifest.version) {
@@ -171,7 +202,7 @@ impl Updater {
             let _ = discard(&part);
         }
         result?;
-        files::rename(&part, &self.path("new.exe"))?;
+        files::rename(&part, &self.path(self.staged_file_name()))?;
         write_atomic(&self.path("new.manifest"), &update.signed)
     }
 
@@ -194,7 +225,9 @@ impl Updater {
             return Err(Error::Corrupt);
         }
         #[cfg(unix)]
-        file.set_permissions(fs::metadata(&self.config.exe)?.permissions())?;
+        if self.bundle.is_none() {
+            file.set_permissions(fs::metadata(&self.config.exe)?.permissions())?;
+        }
         Ok(file.sync_all()?)
     }
 
@@ -214,6 +247,30 @@ impl Updater {
         let manifest = self.staged()?.ok_or(Error::NothingToInstall)?;
         let exe = &self.config.exe;
         let (_, old_sha256) = digest(exe)?;
+        if let Some(app_dir) = &self.bundle {
+            let rel_exe = self.exe_rel_in_bundle().ok_or(Error::Corrupt)?;
+            let staged_app = self.path("staged.app");
+            bundle::extract_app_bundle(&self.path(self.staged_file_name()), &staged_app)?;
+            let new_exe = staged_app.join(&rel_exe);
+            if !new_exe.is_file() {
+                let _ = bundle::discard_dir(&staged_app);
+                return Err(Error::Corrupt);
+            }
+            let (_, new_sha256) = digest(&new_exe)?;
+            state.pending = Some(Pending { to: manifest.version, old_sha256, new_sha256, rolling_back: false });
+            self.save(&state)?;
+            if let Err(error) = bundle::swap_dirs(&staged_app, app_dir, &self.path("old.app")) {
+                let _ = bundle::discard_dir(&staged_app);
+                if app_dir.exists() {
+                    state.pending = None;
+                    self.save(&state)?;
+                }
+                return Err(error);
+            }
+            let _ = discard(&self.path("new.manifest"));
+            let _ = discard(&self.path(self.staged_file_name()));
+            return Ok(manifest.version);
+        }
         state.pending =
             Some(Pending { to: manifest.version, old_sha256, new_sha256: manifest.sha256, rolling_back: false });
         self.save(&state)?;
@@ -251,7 +308,12 @@ impl Updater {
             }
         }
         // 替换没有完成，或用户自己换了程序文件：留下现有的，没有就放回旧版
-        if !exe.exists() && old.exists() {
+        if let Some(app_dir) = &self.bundle {
+            let old_app = self.path("old.app");
+            if !app_dir.exists() && old_app.exists() {
+                files::rename(&old_app, app_dir)?;
+            }
+        } else if !exe.exists() && old.exists() {
             files::rename(&old, exe)?;
         }
         if state.pending.take().is_some() {
@@ -292,12 +354,16 @@ impl Updater {
         let _lock = self.lock()?;
         let mut state = self.load()?;
         let Some(mut pending) = state.pending.clone() else { return Err(Error::NothingToRollBack) };
-        let old = self.path("old.exe");
+        let old_exe = if let Some(rel) = self.exe_rel_in_bundle() {
+            self.path("old.app").join(rel)
+        } else {
+            self.path("old.exe")
+        };
         if !pending.rolling_back {
-            if !old.exists() {
+            if !old_exe.exists() {
                 return Err(Error::NothingToRollBack);
             }
-            if digest(&old)?.1 != pending.old_sha256 {
+            if digest(&old_exe)?.1 != pending.old_sha256 {
                 return Err(Error::Corrupt);
             }
             pending.rolling_back = true;
@@ -315,15 +381,28 @@ impl Updater {
 
     /// 旧文件已经不在、而程序文件被用户换成别的时，保留现有程序并返回 `false`。
     fn finish_rollback(&self, state: &mut State, pending: &Pending) -> Result<bool> {
-        let (exe, old) = (&self.config.exe, self.path("old.exe"));
+        let exe = &self.config.exe;
         let is_old = |path: &Path| Ok::<_, Error>(path.exists() && digest(path)?.1 == pending.old_sha256);
         let mut restored = is_old(exe)?;
-        if !restored && is_old(&old)? {
-            swap(&old, exe, &files::unused_trash(&self.dir))?;
-            restored = true;
-        }
-        if !restored && !exe.exists() {
-            return Err(Error::Corrupt);
+        if let Some(app_dir) = &self.bundle {
+            let old_app = self.path("old.app");
+            let old_exe = old_app.join(self.exe_rel_in_bundle().ok_or(Error::Corrupt)?);
+            if !restored && is_old(&old_exe)? {
+                bundle::swap_dirs(&old_app, app_dir, &files::unused_trash(&self.dir))?;
+                restored = true;
+            }
+            if !restored && !app_dir.exists() {
+                return Err(Error::Corrupt);
+            }
+        } else {
+            let old = self.path("old.exe");
+            if !restored && is_old(&old)? {
+                swap(&old, exe, &files::unused_trash(&self.dir))?;
+                restored = true;
+            }
+            if !restored && !exe.exists() {
+                return Err(Error::Corrupt);
+            }
         }
         state.pending = None;
         self.save(state)?;
@@ -333,7 +412,7 @@ impl Updater {
 
     /// 能否自动更新。不能时返回 [`Error::NotWritable`]，应提示用户手动下载。
     pub fn check_writable(&self) -> Result<()> {
-        let parent = self.config.exe.parent().unwrap();
+        let parent = self.bundle.as_deref().unwrap_or(&self.config.exe).parent().unwrap();
         let probe = parent.join(format!(".update-probe-{}", std::process::id()));
         let created = OpenOptions::new().write(true).create(true).truncate(true).open(&probe).map(drop);
         files::writable(created.and_then(|()| fs::remove_file(&probe)), parent)
@@ -400,7 +479,7 @@ impl Updater {
         if manifest.version <= self.config.current || state.skipped.contains(&manifest.version) {
             return Ok(None);
         }
-        match digest(&self.path("new.exe")) {
+        match digest(&self.path(self.staged_file_name())) {
             Ok(found) if found == (manifest.size, manifest.sha256.clone()) => Ok(Some(manifest)),
             Ok(_) => Ok(None),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -410,17 +489,20 @@ impl Updater {
 
     fn discard_staged(&self) -> Result<()> {
         discard(&self.path("new.manifest"))?;
-        Ok(discard(&self.path("new.exe"))?)
+        Ok(discard(&self.path(self.staged_file_name()))?)
     }
 
     /// 删掉用不到的文件。删不掉的（例如旧程序还在运行）留到下次。
     fn clean(&self) {
         let _ = discard(&self.path("old.exe"));
+        let _ = bundle::discard_dir(&self.path("old.app"));
+        let _ = bundle::discard_dir(&self.path("staged.app"));
         let _ = discard(&self.path("new.part"));
         if matches!(self.staged(), Ok(None)) {
             let _ = self.discard_staged();
         }
         files::empty_trash(&self.dir);
+        bundle::empty_trash_dirs(&self.dir);
     }
 }
 
