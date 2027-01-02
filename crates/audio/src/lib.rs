@@ -441,6 +441,7 @@ const LIMIT: usize = 6;
 
 #[derive(Clone)]
 pub struct Audio {
+    cutoff: Arc<Mutex<Option<Instant>>>,
     tx: mpsc::SyncSender<(String, f32, Instant)>,
     bank: Arc<Mutex<Arc<SoundBank>>>,
 }
@@ -450,6 +451,8 @@ impl Audio {
         let (tx, rx) = mpsc::sync_channel::<(String, f32, Instant)>(LIMIT);
         let bank = Arc::new(Mutex::new(Arc::new(SoundBank::builtin().clone())));
         let shared = bank.clone();
+        let cutoff = Arc::new(Mutex::new(None));
+        let stopped = cutoff.clone();
         thread::Builder::new().spawn(move || {
             let mut picker = Picker::new(RandomState::new().hash_one(0));
             let mut speaker = Speaker::default();
@@ -461,6 +464,10 @@ impl Audio {
                 };
                 match next {
                     Ok((id, volume, at)) => {
+                        if id.is_empty() || stopped.lock().unwrap().is_some_and(|t| at <= t) {
+                            speaker = Speaker::default();
+                            continue;
+                        }
                         let current = shared.lock().unwrap().clone();
                         if let Some(group) = current.get(&id) {
                             if let Some(take) = picker.pick(group, at) {
@@ -478,7 +485,14 @@ impl Audio {
                 }
             }
         })?;
-        Ok(Self { tx, bank })
+        Ok(Self { tx, bank, cutoff })
+    }
+
+    /// Discard pending clips and wake the worker to drop its output stream.
+    pub fn stop(&self) {
+        let now = Instant::now();
+        *self.cutoff.lock().unwrap() = Some(now);
+        let _ = self.tx.try_send((String::new(), 0., now));
     }
 
     /// Hot-reload the active sound bank without restarting.
@@ -680,10 +694,16 @@ mod tests {
     #[test]
     fn full_queue_never_waits() {
         let (tx, rx) = mpsc::sync_channel(1);
-        let audio = Audio { tx, bank: Arc::new(Mutex::new(Arc::new(SoundBank::builtin().clone()))) };
+        let audio = Audio {
+            tx,
+            cutoff: Default::default(),
+            bank: Arc::new(Mutex::new(Arc::new(SoundBank::builtin().clone()))),
+        };
         audio.play("cat", 2.);
+        audio.stop();
         audio.play(CLICK, 0.5);
-        let (sound, volume, _) = rx.try_recv().unwrap();
+        let (sound, volume, at) = rx.try_recv().unwrap();
+        assert!(audio.cutoff.lock().unwrap().is_some_and(|t| at <= t));
         assert_eq!((sound.as_str(), volume), ("cat", 1.));
         assert!(rx.try_recv().is_err());
     }

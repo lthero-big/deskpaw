@@ -122,6 +122,8 @@ pub enum Field {
     Audio,
     ClickSound,
     Keys,
+    Aside,
+    Fullscreen,
     Speed,
     Tracks,
     TrackTime,
@@ -176,6 +178,7 @@ pub enum Action {
     Step(Field, i32),
     Limit(usize),
     CheckUpdate,
+    OpenFolder,
     InstallUpdate,
     ContentAction,
     ToyPick(usize),
@@ -218,7 +221,7 @@ impl Action {
             // Pick 重建场景，毛色及描边由 Scene::apply 单独同步。
             Record(_) | Bind(..) | Page(_) | Pick(_) | CategoryFilter(_) | CoatTab(_) | CoatColor(..)
             | CoatPalette(_) | CoatReset | SelectIdleMove(_) | ToggleIdleMove(_) | TryIdleMove(_) | Follow(_)
-            | Toggle(_) | Slide(_) | EditNumber(_) | SetNumber(_) | Step(..) | Limit(_) | CheckUpdate
+            | Toggle(_) | Slide(_) | EditNumber(_) | SetNumber(_) | Step(..) | Limit(_) | CheckUpdate | OpenFolder
             | ContentAction | InstallUpdate | ToyPick(_) | TrackPick(_) | Tab(_) | HeadGroup(_) | Palette(..) | OutlineColorPick(_)
             | OutlinePalette | Shade | Hue | FocusColorInput | CopyColor | Save | ConfirmSave(_) | Delete(_)
             | ConfirmDelete(_) | Cancel | Hold | Preview(_) | Close => false,
@@ -289,6 +292,8 @@ pub fn edit(s: &mut Settings, cat: CatalogView<'_>, a: Action, value: f64, seed:
         Toggle(Nap) => s.naps = !s.naps,
         Toggle(Audio) => s.sounds = !s.sounds,
         Toggle(Keys) => s.keyboard_interact = !s.keyboard_interact,
+        Toggle(Aside) => s.step_aside = !s.step_aside,
+        Toggle(Fullscreen) => s.hide_fullscreen = !s.hide_fullscreen,
         Slide(f) if input::numeric_spec(f).is_some() => {
             let allowed = match f {
                 Volume => s.sounds,
@@ -1681,6 +1686,7 @@ mod tests {
         apply(Slide(Opacity), -1.);
         apply(Slide(OutlineWidth), 0.75);
         apply(OutlineColorPick(Some(0x7ab8e8)), 0.);
+        apply(Toggle(Audio), 0.);
         apply(Slide(Volume), 0.);
         apply(Toggle(ClickSound), 0.);
         apply(Toggle(Audio), 0.);
@@ -2310,11 +2316,67 @@ mod tests {
             ui.scroll = step;
             ui.dirty = true;
             ui.frame(0.6);
-            assert!(!ui
-                .canvas
-                .hits
-                .iter()
-                .any(|(_, a)| matches!(a, Toggle(Bat | IdleMoves) | ToyPick(_))));
+            assert!(!ui.canvas.hits.iter().any(|(_, a)| matches!(a, Toggle(Bat | IdleMoves) | ToyPick(_))));
+        }
+    }
+    #[test]
+    fn check_update_button() {
+        use crate::update::{ContentStatus, Status, UpdateInfo};
+        let _alone = alone();
+        for z in [100, 150] {
+            let Some(mut ui) = studio(z, "marmalade") else { return };
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(100);
+            let mut center = None;
+            for (name, software, content) in [
+                ("enabled", Status::UpToDate, ContentStatus::UpToDate),
+                ("disabled", Status::Checking, ContentStatus::Checking),
+                ("software", Status::Downloading(cat_update::Version(1, 1, 0)), ContentStatus::Idle),
+                ("content", Status::UpToDate, ContentStatus::Downloading(50)),
+            ] {
+                ui.update_info(UpdateInfo { software, content, content_version: cat_update::content::BUILTIN });
+                let (_, _, frame) = ui.frame(0.6);
+                if let Some(dir) = std::env::var_os("BUTTON_SHOTS") {
+                    save_pixmap_png(frame, std::path::PathBuf::from(dir).join(format!("{name}-{z}.png")));
+                }
+                let hits = &ui.canvas.hits;
+                if name == "enabled" {
+                    let (r, _) = hits.iter().find(|(_, a)| *a == CheckUpdate).unwrap();
+                    assert_eq!((r.x, r.w, r.h), (804, 112, 34));
+                    center = Some(r.y + 17);
+                    assert!(r.y >= 150 && r.y + r.h <= 610);
+                }
+                let y = center.unwrap();
+                let (folder, _) = hits.iter().find(|(_, a)| *a == OpenFolder).unwrap();
+                assert_eq!((folder.y, folder.h), (y - 17, 34));
+                assert!(folder.x + folder.w < 804);
+                assert!(matches!(ui.canvas.hits.iter().rev().find(|(r, _)| r.contains(720, y)), Some((_, OpenFolder))));
+                for (x, dy) in [(803, 0), (804, 0), (915, 0), (916, 0), (860, -18), (860, -17), (860, 16), (860, 17)] {
+                    let inside = (804..916).contains(&x) && (-17..17).contains(&dy);
+                    let hit = hits.iter().any(|(r, a)| *a == CheckUpdate && r.contains(x, y + dy));
+                    assert_eq!(hit, inside && name == "enabled");
+                }
+                assert!(matches!(press(&mut ui, OpenFolder), Some((OpenFolder, _, _))));
+            }
+        }
+    }
+
+    #[test]
+    fn activity_controls() {
+        let _alone = alone();
+        for z in [100, 150] {
+            let Some(mut ui) = studio(z, "marmalade") else { return };
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(9);
+            let (_, _, frame) = ui.frame(0.6);
+            if let Some(dir) = std::env::var_os("ACTIVITY_SHOTS") {
+                save_pixmap_png(frame, std::path::PathBuf::from(dir).join(format!("activity-{z}.png")));
+            }
+            press(&mut ui, Toggle(Aside));
+            press(&mut ui, Toggle(Fullscreen));
+            assert!(ui.settings.step_aside && !ui.settings.hide_fullscreen);
+            press(&mut ui, Toggle(Keys));
+            assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Aside)));
         }
     }
     /// 脚印与设置项单击生效，更新状态决定按钮能否点击。
@@ -2548,6 +2610,7 @@ mod tests {
     fn numeric_input_controls() {
         let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
+        ui.settings.sounds = true;
         press(&mut ui, Page(PAGE_SETTINGS));
         assert!(!ui.settings.keyboard_interact);
         let type_str = |ui: &mut Studio, s: &str| {
@@ -2796,6 +2859,50 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn desktop_settings_click_targets() {
+        use crate::update::{ContentStatus, Status, UpdateInfo};
+        let _alone = alone();
+        for z in [100, 150] {
+            let Some(mut ui) = studio(z, "marmalade") else { return };
+            let hit = |ui: &Studio, x, y| {
+                ui.canvas.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a)
+            };
+            assert_eq!(hit(&ui, 704, 34), Some(Page(PAGE_SETTINGS)));
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.update_info(UpdateInfo {
+                software: Status::UpToDate,
+                content: ContentStatus::UpToDate,
+                content_version: cat_update::content::BUILTIN,
+            });
+            ui.frame(0.6);
+            for x in [565, 807] {
+                assert_eq!(hit(&ui, x, 218), Some(Slide(Size)));
+            }
+            // 与 desktop.rs 的 custom_hotkeys 一致，第一次组合键冲突后再录制 F8。
+            let conflict = cat_settings::Hotkey { mods: 7, vk: b'2' };
+            let f8 = cat_settings::Hotkey { mods: 0, vk: 119 };
+            ui.settings.hotkeys[2] = Some(conflict);
+            ui.wheel(23);
+            for key in [conflict, f8] {
+                ui.frame(0.6);
+                assert_eq!(hit(&ui, 620, 218), Some(Record(0)));
+                ui.input(620, 218, true);
+                ui.release();
+                assert_eq!(ui.shortcuts.recording, Some(0));
+                let action = ui.record_key(key).map(|edit| edit.0);
+                assert_eq!(action, (key == f8).then_some(Bind(0, Some(f8))));
+            }
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(40);
+            ui.frame(0.6);
+            assert_eq!(hit(&ui, 890, 218), Some(Toggle(Autostart)));
+            assert_eq!(hit(&ui, 890, 264), Some(Toggle(Startup)));
+            assert_eq!(hit(&ui, 888, 310), Some(CheckUpdate));
+            assert_eq!(hit(&ui, 922, 34), Some(Close));
+        }
+    }
+
     #[test]
     fn shortcut_recording() {
         use cat_settings::{DEFAULT_KEYS, Hotkey};
@@ -3064,8 +3171,9 @@ mod tests {
             };
             click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(13);
+            ui.wheel(15);
             shot(&mut ui, "11-sound");
+            press(&mut ui, Toggle(Audio));
             click(&mut ui, 890, 402);
             assert!(!ui.settings.sounds);
             click(&mut ui, 790, 448);

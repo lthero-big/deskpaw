@@ -507,3 +507,40 @@ fn every_zone_drives_its_own_paw_and_bursts_leave_no_queue() {
         assert_eq!(f.state.key_zones[1], KeyZone::ALL[14]);
     }
 }
+
+#[test]
+fn aside_eases_both_ways_and_leaves_protected_actions_alone() {
+    let c = &builtins()[0];
+    let mut f = Follower::new(c.anchor, 7);
+    let mut body = Puppet::new(c);
+    let mouse = MouseSample::default();
+    f.jump(mouse.p);
+    for _ in 0..120 {
+        f.step(DT, &mouse, &mut body);
+    }
+    let start = f.pos.x;
+    for direction in [1., 0., -1., 0.] {
+        for _ in 0..90 {
+            let prev = f.pos.x;
+            f.step_aside(DT, direction);
+            f.step(DT, &mouse, &mut body);
+            assert!((f.pos.x - prev).abs() < 15.);
+        }
+        assert!((f.pos.x - start - direction * 150.).abs() < 2.);
+    }
+    f.keyboard_interact = true;
+    assert!(!f.can_step_aside());
+    f.keyboard_interact = false;
+    for act in [Act::Sleep, Act::Fall, Act::Wake, Act::Eat] {
+        f.state.play(act, true);
+        assert!(!f.can_step_aside());
+        f.step_aside(DT, 1.);
+        assert_eq!(f.state.act, act);
+    }
+    f.state.play(Act::Idle, true);
+    let home = p2(150., 50.);
+    f.set_home(Some(home));
+    assert!(!f.can_step_aside());
+    f.step_aside(DT, 1.);
+    assert_eq!(f.home(), Some(home));
+}

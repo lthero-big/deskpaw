@@ -21,6 +21,8 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
             (Tracks, "脚印"),
             (TrackTime, "脚印保留时间"),
             (Keys, "键盘互动"),
+            (Aside, "打字时让到一边"),
+            (Fullscreen, "全屏时自动隐藏"),
             (SleepWait, "睡醒后多久追光标"),
             (FallWait, "晕倒醒来后多久追光标"),
             (Chase, "醒后追光标速度"),
@@ -73,6 +75,7 @@ pub fn field_enabled(
         AutoUpdate => info.enabled(),
         AutoContent => info.enabled() && s.auto_update,
         Dot => s.hide_pointer,
+        Aside => s.follow_cursor && !s.keyboard_interact,
         TrackTime => s.track != cat_settings::Track::Off && footprints.has_surface(s.track.as_str()),
         Volume | ClickSound => s.sounds,
         OutlineWidth => dressable,
@@ -473,18 +476,8 @@ fn preferences(
             p.text(348, y, group, 16, INK, true);
             if group == "更新" {
                 let active = info.button().1 && !matches!(info.content, crate::update::ContentStatus::Downloading(_));
-                let label = "检查更新";
-                p.text(
-                    916 - p.measure(label, 14, true).ceil() as i32,
-                    y,
-                    label,
-                    14,
-                    if active { RED } else { MUTED },
-                    true,
-                );
-                if active {
-                    p.hit(816, y - 18, 100, 36, CheckUpdate);
-                }
+                p.button(648, y - 17, 144, "打开所在文件夹", OpenFolder, false);
+                p.button(804, y - 17, 112, "检查更新", active.then_some(CheckUpdate), false);
             } else if group == "快捷键" {
                 p.text(
                     438,
@@ -686,7 +679,9 @@ fn preferences(
                     }
                 }
                 _ => {
-                    if f == Keys {
+                    if f == Aside {
+                        p.text_fit(565, y, 292, "仅跟随模式生效，键盘互动开启时暂停", 14, MUTED, false);
+                    } else if f == Keys {
                         p.text(565, y, "只看大致区域，不记录按了什么键。", 14, MUTED, false);
                     } else if f == AutoUpdate {
                         p.text(565, y, "自动检查软件和新内容", 14, MUTED, false);
@@ -723,6 +718,8 @@ fn preferences(
                         Hide => s.hide_pointer,
                         Dot => s.show_dot,
                         Keys => s.keyboard_interact,
+                        Aside => s.step_aside,
+                        Fullscreen => s.hide_fullscreen,
                         Bat => s.bat_cursor,
                         IdleMoves => s.idle_moves,
                         ClickSound => s.click_sound,

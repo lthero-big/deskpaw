@@ -69,8 +69,9 @@ impl Overlay {
     pub fn new(display: Display, (width, height): (u32, u32)) -> Result<Self> {
         Self::create(display, width, height, CLASS, false)
     }
-    pub fn notice() -> Result<Self> {
-        Self::create(Display::Layered, 1, 1, w!("DeskPawNotice"), true).inspect(|w| NOTICE.set(w.hwnd))
+    pub fn notice(temporary: bool) -> Result<Self> {
+        let class = if temporary { w!("DeskPawUnpack") } else { w!("DeskPawNotice") };
+        Self::create(Display::Layered, 1, 1, class, true).inspect(|w| NOTICE.set(w.hwnd))
     }
     pub fn stamp() -> Result<Self> {
         Self::create(Display::Layered, 1, 1, w!("DeskPawTrack"), false)
@@ -169,8 +170,13 @@ impl Overlay {
     }
 
     /// 在后台接收鼠标输入。键盘另由互动开关控制。
-    pub fn listen(&self) -> Result<()> {
-        let mouse = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_INPUTSINK, hwndTarget: self.hwnd };
+    pub fn listen(&self, enabled: bool) -> Result<()> {
+        let mouse = RAWINPUTDEVICE {
+            usUsagePage: 1,
+            usUsage: 2,
+            dwFlags: if enabled { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+            hwndTarget: if enabled { self.hwnd } else { HWND::default() },
+        };
         Ok(unsafe { RegisterRawInputDevices(&[mouse], size_of::<RAWINPUTDEVICE>() as u32) }?)
     }
 }
@@ -292,16 +298,19 @@ enum Mode {
     Fallback(Option<u32>),
 }
 
+pub fn input_time() -> Option<u32> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+    unsafe { GetLastInputInfo(&mut info) }.as_bool().then_some(info.dwTime)
+}
+
 impl Keyboard {
     pub fn sample(&mut self, news: &Inbox) -> (bool, Option<cat_core::KeyZone>) {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
         match &mut self.mode {
             Mode::Off => (false, None),
             Mode::Raw => (news.zone.is_some(), news.zone),
             Mode::Fallback(last) => {
-                let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
-                let typed = unsafe { GetLastInputInfo(&mut info) }.as_bool()
-                    && last.replace(info.dwTime).is_some_and(|prev| prev != info.dwTime)
+                let typed = input_time().is_some_and(|time| last.replace(time).is_some_and(|prev| prev != time))
                     && !news.mouse_event
                     && !INBOX.get().mouse_event;
                 (typed, None)
@@ -347,24 +356,28 @@ mod tests {
     use super::*;
     use windows::Win32::UI::Input::{GetRegisteredRawInputDevices, KeyboardAndMouse::*};
 
-    fn registered() -> bool {
+    fn registered(usage: u16) -> bool {
         let mut devices = [RAWINPUTDEVICE::default(); 16];
         let mut n = devices.len() as u32;
         let count = unsafe {
             GetRegisteredRawInputDevices(Some(devices.as_mut_ptr()), &mut n, size_of::<RAWINPUTDEVICE>() as u32)
         };
         assert_ne!(count, u32::MAX);
-        devices[..count as usize].iter().any(|d| d.usUsagePage == 1 && d.usUsage == 6)
+        devices[..count as usize].iter().any(|d| d.usUsagePage == 1 && d.usUsage == usage)
     }
 
     #[test]
     fn keyboard_lifetime_and_desktop_input() {
         let overlay = Overlay::new(Display::Layered, (64, 64)).unwrap();
-        overlay.listen().unwrap();
+        for listen in [true, false, true] {
+            overlay.listen(listen).unwrap();
+            assert_eq!(registered(2), listen);
+            assert!(!registered(6));
+        }
         let mut keyboard = Keyboard::default();
         for enabled in [false, true, false, true] {
             keyboard.sync(overlay.hwnd, enabled).unwrap();
-            assert_eq!(registered(), enabled);
+            assert_eq!(registered(6), enabled);
             // 仅在 CI 专用桌面发送模拟输入，避免影响本地前台程序。
             if std::env::var_os("GITHUB_ACTIONS").is_none() {
                 continue;
@@ -421,6 +434,6 @@ mod tests {
             }
         }
         drop(keyboard);
-        assert!(!registered());
+        assert!(!registered(6));
     }
 }

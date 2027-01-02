@@ -1,4 +1,5 @@
 //! Windows 系统层：主循环，以及启动、退出和互相接替。
+mod folder;
 mod guard;
 mod notice;
 mod hotkeys;
@@ -358,9 +359,12 @@ fn follow_mouse(
     let mut largest = desktop::largest_scale();
     let mut startup = PumpGap::new("启动");
     let overlay = Overlay::new(options.display, Frame::new(largest).size)?;
-    if let Err(e) = overlay.listen() {
-        log(&format!("点击和滚轮监听失败：{e}"));
-    }
+    let mut listening = overlay
+        .listen(true)
+        .inspect_err(|e| {
+            log(&format!("点击和滚轮监听失败：{e}"));
+        })
+        .is_ok();
 
     let dir = std::env::var_os("LOCALAPPDATA").ok_or("找不到本地应用目录")?;
     // 播放内置操作时用默认设置，不读也不改用户的设置，也不触发迁移。
@@ -419,9 +423,9 @@ fn follow_mouse(
     let mut startup_backoff = Backoff::for_startup(*entry == update::Entry::Background);
     let mut waited_content = false;
     let mut early_notices = Vec::new();
-    let first = loop {
+    let (first, first_presented) = loop {
         let ready = !fault::startup_not_ready("startup-display", 2) && desktop::ready();
-        let attempt: Result<Presenter> = if !ready {
+        let attempt: Result<(Presenter, bool)> = if !ready {
             Err("桌面或显示设备尚未就绪".into())
         } else {
             largest = desktop::largest_scale();
@@ -484,7 +488,7 @@ fn follow_mouse(
                             }
                             first
                                 .show(&overlay, desktop::point(scene.feet()), Frame::new(largest.max(scale)), &scene, scale)
-                                .map(|()| first)
+                                .map(|presented| (first, presented))
                         }
                     }
                 }
@@ -520,7 +524,20 @@ fn follow_mouse(
     let mut preparing: Option<present::Preparation> = None;
     let mut tray = tray::Tray::new(&overlay)?;
     window::RESTART.set(tray.restart);
-    overlay.show(store.settings().enabled);
+    // 仅在第一帧成功且允许显示时才把窗口放到桌面，避免全屏启动时闪现。
+    const SCREEN_POLL_MS: u32 = 150;
+    let mut covered = notice::fullscreen();
+    let mut next_check = Instant::now() + Duration::from_millis(SCREEN_POLL_MS.into());
+    let s = store.settings();
+    let pt = if s.follow_cursor { cursor().unwrap_or(at) } else { desktop::point(scene.feet()) };
+    let mut fullscreen =
+        cat_core::Fullscreen::at_startup(s.hide_fullscreen && origin.is_none() && notice::contains(covered, pt));
+    let mut visible = first_presented && s.enabled && !fullscreen.hidden();
+    if visible {
+        overlay.show(true);
+    }
+    let mut activity = cat_core::InputActivity::default();
+    let mut last_cursor = at;
     let mut pending_notices = Vec::new();
     for text in early_notices {
         if tray.is_added() {
@@ -542,7 +559,7 @@ fn follow_mouse(
     if let Some(loaded) = &catalog {
         studio.catalog(loaded.clone());
     }
-    // 小猫的第一帧已经显示，这时再打开设置窗口。它在自己的线程里运行，打不开也不影响小猫。
+    // 小猫的第一帧已经准备好，这时再打开设置窗口。它在自己的线程里运行，打不开也不影响小猫。
     if *entry == update::Entry::Manual && store.settings().open_settings_on_start {
         studio.open(store.settings(), at, tray.icon());
     }
@@ -576,6 +593,10 @@ fn follow_mouse(
     }
     updates.auto_content(store.settings().auto_content);
     let mut card = None;
+    let mut unpack_pending = exe().is_ok_and(|path| folder::should_remind(entry, measuring, &path));
+    let mut unpack = None;
+    let mut opening: Option<std::thread::JoinHandle<bool>> = None;
+    const OPEN_FAILED: &str = "无法打开程序所在文件夹，请检查文件是否已移动或删除。";
     let mut balloon = None;
     let mut unconfirmed = (*entry == update::Entry::Updated).then(Instant::now);
     let mut food_retry = Instant::now();
@@ -587,6 +608,8 @@ fn follow_mouse(
         // 窗口会被系统当作无响应，猫身后出现黑框（上游 PR #88）。
         let wait = if !store.settings().enabled {
             500
+        } else if fullscreen.hidden() {
+            SCREEN_POLL_MS
         } else if scene.cat.state.act == cat_core::Act::Sleep && scene.cat.state.t > 45.0 && !ball.yarn.is_moving() {
             33
         } else {
@@ -617,15 +640,32 @@ fn follow_mouse(
         if let Some(text) = updates.poll() {
             balloon = Some(text);
         }
+        let poll_screen = Instant::now() >= next_check || news.display_changed;
+        if poll_screen {
+            next_check = Instant::now() + Duration::from_millis(SCREEN_POLL_MS.into());
+            covered = notice::fullscreen();
+        }
         let mut content_click = false;
-        if news.display_changed || !updates.show_card || notice::fullscreen() {
+        // Only one overlay owns notice clicks. Never pass an unpack click to a download button.
+        let notice_click = news.notice.filter(|_| unpack.is_none());
+        if news.display_changed || covered.is_some() || updates.show_card {
+            unpack = None;
+        } else if card.is_none() {
+            if std::mem::take(&mut unpack_pending) {
+                unpack = notice::Temporary::new(at).ok();
+            }
+            if unpack.as_mut().is_some_and(|notice| notice.finished(news.notice)) {
+                unpack = None;
+            }
+        }
+        if news.display_changed || !updates.show_card || covered.is_some() {
             card = None;
         } else {
             if card.is_none() {
                 card = notice::Card::new(at).ok();
             }
             if let Some(active) = &mut card {
-                match active.tick(&mut updates, news.notice) {
+                match active.tick(&mut updates, notice_click) {
                     Ok(clicked) => content_click = clicked,
                     Err(_) => {
                         updates.show_card = false;
@@ -638,7 +678,7 @@ fn follow_mouse(
         }
         if balloon.is_some()
             && !updates.show_card
-            && !notice::fullscreen()
+            && covered.is_none()
             && !matches!(updates.content_status(), crate::update::ContentStatus::Checking)
             && (updates.content_status() != &crate::update::ContentStatus::Idle || !store.settings().auto_update)
         {
@@ -701,7 +741,11 @@ fn follow_mouse(
             }
         }
         let pet_click = pet_click.filter(|pt| {
-            s.enabled && !s.follow_cursor && !scene.cat.grabbed() && scene.cat.hit_test(scene.logical(pt.x, pt.y))
+            visible
+                && s.enabled
+                && !s.follow_cursor
+                && !scene.cat.grabbed()
+                && scene.cat.hit_test(scene.logical(pt.x, pt.y))
         });
         let pet = pet_click.is_some();
         if pet || news.menu {
@@ -763,6 +807,11 @@ fn follow_mouse(
             Some(c) => crate::studio::CatalogView::from_catalog(c),
             None => crate::studio::CatalogView::builtin(&builtins),
         };
+        if opening.as_ref().is_some_and(|task| task.is_finished()) {
+            if !opening.take().is_some_and(|task| task.join().unwrap_or(false)) {
+                pending_notices.push(OPEN_FAILED.to_owned());
+            }
+        }
         while let Some((action, value, random)) = studio.next() {
             use crate::studio::Action::*;
             if action == ContentAction {
@@ -782,6 +831,15 @@ fn follow_mouse(
             }
             if action == InstallUpdate {
                 install = true;
+                continue;
+            }
+            if action == OpenFolder {
+                if opening.is_none() {
+                    match std::thread::Builder::new().name("open-folder".into()).spawn(folder::reveal) {
+                        Ok(task) => opening = Some(task),
+                        Err(_) => pending_notices.push(OPEN_FAILED.to_owned()),
+                    }
+                }
                 continue;
             }
             if action == CheckUpdate {
@@ -888,23 +946,43 @@ fn follow_mouse(
         }
         if cmd == tray::ENABLE {
             store.update(|s| s.enabled = !s.enabled)?;
-            overlay.show(store.settings().enabled);
             if store.settings().enabled {
                 jump = true;
             } else {
                 ball.hide();
-                tracks = None;
-                fish.hide();
-                pointer::restore();
-                dot = None;
             }
         }
         if cmd != 0 {
             studio.sync(store.settings());
         }
-        if (!store.settings().enabled || store.settings().follow_cursor)
-            && popup.as_ref().is_some_and(ActiveMenu::is_pet)
-        {
+        let s = store.settings();
+        if !s.hide_fullscreen || origin.is_some() {
+            fullscreen = Default::default();
+        } else if poll_screen {
+            let pt = if s.follow_cursor { at } else { desktop::point(scene.feet()) };
+            fullscreen.sample(notice::contains(covered, pt));
+        }
+        let hidden = fullscreen.hidden();
+        if hidden && listening && overlay.listen(false).is_ok() {
+            listening = false;
+        }
+        if !hidden && !listening && poll_screen {
+            listening = overlay.listen(true).is_ok();
+        }
+        if (visible || dot.is_some()) && (!s.enabled || hidden) {
+            visible = false;
+            overlay.show(false);
+            ball.suspend();
+            tracks = None;
+            fish.hide();
+            pointer::restore();
+            dot = None;
+            if let Some(audio) = &audio {
+                audio.stop();
+            }
+            activity = Default::default();
+        }
+        if (!s.enabled || hidden || s.follow_cursor) && popup.as_ref().is_some_and(ActiveMenu::is_pet) {
             if let Some(active) = &mut popup {
                 active.close_immediate();
             }
@@ -914,8 +992,10 @@ fn follow_mouse(
         // 等待和卡顿后不让动画跳一大步。
         let dt = (now - before).as_secs_f64().clamp(0.0005, 0.05);
         before = now;
-        keyboard
-            .sync(overlay.hwnd, origin.is_none() && store.settings().enabled && store.settings().keyboard_interact)?;
+        keyboard.sync(
+            overlay.hwnd,
+            !hidden && origin.is_none() && store.settings().enabled && store.settings().keyboard_interact,
+        )?;
         let (typed, key_zone) = keyboard.sample(&news);
         let changed = volume.as_mut().and_then(system::Volume::change);
         if !store.settings().enabled {
@@ -927,6 +1007,10 @@ fn follow_mouse(
             desktop::restore(&mut scene, &mut store, at)?;
         } else if (news.display_changed || news.settings_changed) && !scene.cat.grabbed() {
             desktop::fit(&mut scene, &mut store)?;
+        }
+        if hidden {
+            pointer::restore();
+            continue;
         }
         let follow = store.settings().follow_cursor;
         let p =
@@ -940,7 +1024,7 @@ fn follow_mouse(
         let stale = news.settings_changed || dot_checked.elapsed() > Duration::from_secs(2);
         let s = store.settings();
         let show = s.show_dot;
-        if !follow || !s.hide_pointer || popup.is_some() {
+        if !visible || !follow || !s.hide_pointer || popup.is_some() {
             dot = None;
             pointer::restore();
         } else if replace_pointer && now >= pointer_retry && (dot != Some((dot_scale, show)) || stale) {
@@ -1016,6 +1100,20 @@ fn follow_mouse(
             })
             .flatten();
         scene.see_ball(&ball.yarn, area);
+        let moving = at.x != last_cursor.x || at.y != last_cursor.y;
+        last_cursor = at;
+        let detect = s.step_aside && listening && follow && scene.cat.can_step_aside() && !suppress && origin.is_none();
+        let typing = activity.typing(dt, detect, &mouse, || {
+            (window::input_time(), moving || news.mouse_event || INBOX.get().mouse_event)
+        });
+        let direction = if !typing {
+            0.
+        } else if desktop::work_area(at).is_ok_and(|r| at.x - r.left > r.right - at.x) {
+            -1.
+        } else {
+            1.
+        };
+        scene.cat.step_aside(dt, direction);
         let previous_home = scene.cat.home();
         if short_nap
             && follow
@@ -1091,22 +1189,27 @@ fn follow_mouse(
             }
             None if preparing.as_ref().is_some_and(|job| job.is_finished()) => {
                 Presenter::new(options.display, &overlay, room, preparing.take().unwrap())
-                    .and_then(|mut p| p.show(&overlay, feet, room, &scene, scale).map(|()| p))
-                    .map(|p| {
+                    .and_then(|mut p| p.show(&overlay, feet, room, &scene, scale).map(|presented| (p, presented)))
+                    .map(|(p, presented)| {
                         log(&format!("已重新准备显示：{}", p.gpu_name()));
                         presenter = Some(p);
                         backoff.recovered(Instant::now());
+                        presented
                     })
             }
             None if preparing.is_none() && backoff.ready(now) => {
                 gap = Some(PumpGap::new("重建"));
                 fault.rebuild().and_then(|()| {
                     preparing = Some(present::prepare(&scene.character, catalog.clone(), store.settings())?);
-                    Ok(())
+                    Ok(false)
                 })
             }
-            None => Ok(()),
+            None => Ok(false),
         };
+        if !visible && matches!(shown, Ok(true)) {
+            overlay.show(true);
+            visible = true;
+        }
         if presenter.is_some() {
             if let Some(gap) = &mut gap {
                 gap.frames += 1;

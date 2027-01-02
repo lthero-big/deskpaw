@@ -47,6 +47,7 @@ pub struct Follower {
     pub allow_sleep: bool,
     /// 键盘互动开关；默认关闭。关闭时完全不触发打字动作。
     pub keyboard_interact: bool,
+    aside: f64,
     /// 闲置时玩什么玩具；默认不玩，由上层按用户设置填入。
     pub toy: Plaything,
     /// 既无鼠标操作也无打字的安静时长，秒。
@@ -150,6 +151,7 @@ impl Follower {
             anchor,
             allow_sleep: true,
             keyboard_interact: false,
+            aside: 0.,
             toy: Plaything::None,
             calm: 0.0,
             shrink: 1.0,
@@ -224,9 +226,31 @@ impl Follower {
         self.chasing || self.pause.is_some() || self.game.on()
     }
 
-    /// 键盘互动开启期间不让开（预留给上游 `hide_typing` 接入时判断）。
+    /// 键盘互动开启期间不让开。
     pub fn suppresses_hide_typing(&self) -> bool {
         self.keyboard_interact
+    }
+
+    pub fn can_step_aside(&self) -> bool {
+        self.home.is_none()
+            && !self.suppresses_hide_typing()
+            && !self.catching_up()
+            && !self.dragging
+            && self.food.is_none()
+            && !matches!(self.state.act, Act::Fall | Act::Sleep | Act::Wake | Act::Eat)
+    }
+
+    /// Shift only the follow target, leaving real mouse coordinates for gestures.
+    pub fn step_aside(&mut self, dt: f64, direction: f64) {
+        let goal = if self.can_step_aside() { direction.clamp(-1., 1.) * 150. * self.size.max(0.8) } else { 0. };
+        self.aside += (goal - self.aside) * ease(7., dt);
+        if self.aside.abs() < 0.01 {
+            self.aside = 0.;
+        }
+        if goal != 0. {
+            self.idle = 0.;
+            self.calm = 0.;
+        }
     }
 
     pub(super) fn clear_typing(&mut self) {
@@ -487,7 +511,7 @@ impl Follower {
         }
         let r = self.anchor.reach;
         let g = project_ground(cos(st.heading) * r, sin(st.heading) * r);
-        let ex = m.p.x - g.x as f64 * k - self.pos.x;
+        let ex = m.p.x + self.aside - g.x as f64 * k - self.pos.x;
         let ey = m.p.y - (g.y as f64 * k - 1.0) - self.pos.y;
         let err = hypot(ex, ey);
         self.gap = dist;

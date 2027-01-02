@@ -921,6 +921,8 @@ mod tests {
         let bank = SoundBank::builtin();
         let heard = |s: &_| bank.groups().iter().filter(|g| audible(s, bank, &g.id)).count();
         assert!(!audible(&s, bank, cat_audio::CLICK) && !audible(&s, bank, cat_audio::RIGHT_CLICK));
+        assert_eq!(heard(&s), 0);
+        s.sounds = true;
         assert_eq!(heard(&s), bank.groups().len() - 2);
         s.click_sound = true;
         assert_eq!(heard(&s), bank.groups().len());
