@@ -110,8 +110,8 @@ jobs:
           if ($vi.FileDescription -ne $expectedDesc) { throw "Unexpected FileDescription: $($vi.FileDescription)" }
           if ($vi.OriginalFilename -ne 'deskpaw.exe') { throw "Unexpected OriginalFilename: $($vi.OriginalFilename)" }
           if ($vi.InternalName -ne 'deskpaw') { throw "Unexpected InternalName: $($vi.InternalName)" }
-          if ($vi.ProductVersion -ne '1.0.0') { throw "Unexpected ProductVersion: $($vi.ProductVersion)" }
-          if ($vi.FileVersion -ne '1.0.0.0') { throw "Unexpected FileVersion: $($vi.FileVersion)" }
+          if ($vi.ProductVersion -ne '1.0.1') { throw "Unexpected ProductVersion: $($vi.ProductVersion)" }
+          if ($vi.FileVersion -ne '1.0.1.0') { throw "Unexpected FileVersion: $($vi.FileVersion)" }
           Add-Type -AssemblyName System.Drawing
           $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
           if ($null -eq $icon -or $icon.Width -le 0 -or $icon.Height -le 0) { throw "Failed to extract exe icon" }
