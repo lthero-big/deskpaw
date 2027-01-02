@@ -3071,6 +3071,8 @@ mod tests {
         let _alone = alone();
         for z in [100, 150] {
             let Some(mut ui) = studio(z, "marmalade") else { return };
+            // 对齐 Windows `tests/desktop.rs` 的固定点击坐标校验
+            ui.set_macos_layout(false);
             let hit = |ui: &Studio, x, y| {
                 ui.canvas.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a)
             };
