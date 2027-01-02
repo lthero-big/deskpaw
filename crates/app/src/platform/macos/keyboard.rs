@@ -124,8 +124,9 @@ impl Default for KeyboardMonitor {
 }
 
 impl KeyboardMonitor {
-    /// 按当前开关状态同步监听；`user_toggled_on` 为 `true` 时，若未获输入监控权限则主动弹出系统设置引导。
-    pub fn sync(&mut self, mtm: MainThreadMarker, wanted: bool, user_toggled_on: bool) {
+    /// 按当前开关状态同步监听；`user_toggled_on` 为 `true` 且尚未获输入监控权限时返回 `true`，
+    /// 由调用方在释放主状态借用后再弹出模态权限引导，避免嵌套事件循环重入 panic。
+    pub fn sync(&mut self, wanted: bool, user_toggled_on: bool) -> bool {
         if !wanted {
             if self.active.take().is_some() {
                 log("键盘区域互动已关闭，停止输入监听");
@@ -133,13 +134,13 @@ impl KeyboardMonitor {
             if user_toggled_on {
                 self.prompted_missing_permission = false;
             }
-            return;
+            return false;
         }
         if self.active.is_some() {
-            return;
+            return false;
         }
         if !user_toggled_on && self.last_check.elapsed() < RECHECK_INTERVAL {
-            return;
+            return false;
         }
         self.last_check = Instant::now();
 
@@ -148,10 +149,10 @@ impl KeyboardMonitor {
                 self.prompted_missing_permission = true;
                 log("键盘区域互动尚未获得 macOS「输入监控」权限，已降级等待授权");
                 if user_toggled_on {
-                    prompt_input_monitoring(mtm);
+                    return true;
                 }
             }
-            return;
+            return false;
         }
 
         match ActiveTap::start() {
@@ -164,6 +165,7 @@ impl KeyboardMonitor {
                 log("暂时无法创建只读键盘事件监听（请确认「输入监控」权限已生效）");
             }
         }
+        false
     }
 
     pub fn sample(&self) -> (bool, Option<KeyZone>) {
@@ -178,7 +180,7 @@ impl KeyboardMonitor {
 }
 
 /// 引导用户前往「系统设置 → 隐私与安全性 → 输入监控」授权（仅在用户主动开启键盘互动且未授权时弹出）。
-fn prompt_input_monitoring(mtm: MainThreadMarker) {
+pub fn prompt_input_monitoring(mtm: MainThreadMarker) {
     if std::env::var_os("DESKPAW_QUIET").is_some() {
         return;
     }

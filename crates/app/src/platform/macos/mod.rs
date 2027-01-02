@@ -21,6 +21,7 @@ mod tray;
 mod update;
 
 use crate::backoff::Backoff;
+use crate::macos_install::{ModalGate, ReopenAction, TerminateAction};
 use crate::menu;
 use crate::options::{Command, Options};
 use crate::scene::Scene;
@@ -380,9 +381,15 @@ fn ready_to_restart(store: &Store) -> bool {
 #[derive(Default)]
 struct ControllerIvars {
     state: RefCell<Option<RuntimeState>>,
+    modal: ModalGate,
     display_changed: Cell<bool>,
     exit_error: RefCell<Option<String>>,
     exit_reason: Cell<Option<Exit>>,
+}
+
+enum PendingModal {
+    InputMonitoring,
+    Info(&'static str),
 }
 
 define_class!(
@@ -413,34 +420,49 @@ define_class!(
         }
 
         /// 程序坞右键「退出」或 Cmd+Q 时，立即恢复系统鼠标、保存设置并释放所有悬浮窗与资源。
+        /// 若此时正弹出模态提示框或主状态正被借用，先中止模态框并标记退出，交由主循环善后，绝不重入 panic。
         #[unsafe(method(applicationShouldTerminate:))]
-        fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
+        fn should_terminate(&self, sender: &NSApplication) -> NSApplicationTerminateReply {
             self.ivars().exit_reason.set(Some(Exit::Quit));
             pointer::restore();
-            if let Some(mut state) = self.ivars().state.borrow_mut().take() {
-                if let Some(timer) = state.timer.take() {
-                    timer.invalidate();
+            let (action, slot) = self.ivars().modal.try_should_terminate(&self.ivars().state);
+            match action {
+                TerminateAction::AbortModalAndDeferQuit => {
+                    SIGNAL_QUIT.store(true, Ordering::SeqCst);
+                    sender.abortModal();
+                    NSApplicationTerminateReply::TerminateCancel
                 }
-                state.studio.close();
-                state.pet_menu = None;
-                state.notice_card = None;
-                state.ball.hide();
-                state.fish.hide();
-                state.trail.clear();
-                state.overlay.set_visible(false);
-                let _ = state.store.flush();
+                TerminateAction::CleanupAndTerminateNow => {
+                    if let Some(mut guard) = slot {
+                        if let Some(mut state) = guard.take() {
+                            if let Some(timer) = state.timer.take() {
+                                timer.invalidate();
+                            }
+                            state.studio.close();
+                            state.pet_menu = None;
+                            state.notice_card = None;
+                            state.ball.hide();
+                            state.fish.hide();
+                            state.trail.clear();
+                            state.overlay.set_visible(false);
+                            let _ = state.store.flush();
+                        }
+                    }
+                    NSApplicationTerminateReply::TerminateNow
+                }
             }
-            NSApplicationTerminateReply::TerminateNow
         }
 
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
             pointer::restore();
-            if let Some(state) = self.ivars().state.borrow_mut().as_mut() {
-                if let Some(timer) = state.timer.take() {
-                    timer.invalidate();
+            if let Some(mut guard) = self.ivars().modal.try_borrow_for_will_terminate(&self.ivars().state) {
+                if let Some(state) = guard.as_mut() {
+                    if let Some(timer) = state.timer.take() {
+                        timer.invalidate();
+                    }
+                    let _ = state.store.flush();
                 }
-                let _ = state.store.flush();
             }
         }
     }
@@ -463,16 +485,31 @@ define_class!(
 impl DeskPawController {
     fn open_studio_now(&self) {
         let mtm = self.mtm();
-        let raw_cursor = NSEvent::mouseLocation();
-        let cursor = p2(raw_cursor.x, raw_cursor.y);
-        if let Some(state) = self.ivars().state.borrow_mut().as_mut() {
-            state.studio.open(mtm, state.store.settings(), cursor);
+        let (action, slot) = self.ivars().modal.try_reopen(&self.ivars().state);
+        match action {
+            ReopenAction::ActivateModalAndDefer => {
+                let app = NSApplication::sharedApplication(mtm);
+                app.activate();
+                if let Some(modal_win) = app.modalWindow() {
+                    modal_win.makeKeyAndOrderFront(None);
+                }
+            }
+            ReopenAction::OpenStudioNow => {
+                let raw_cursor = NSEvent::mouseLocation();
+                let cursor = p2(raw_cursor.x, raw_cursor.y);
+                if let Some(mut guard) = slot {
+                    if let Some(state) = guard.as_mut() {
+                        state.studio.open(mtm, state.store.settings(), cursor);
+                    }
+                }
+            }
         }
     }
 
     fn new(mtm: MainThreadMarker, state: RuntimeState) -> Retained<Self> {
         let ivars = ControllerIvars {
             state: RefCell::new(Some(state)),
+            modal: ModalGate::default(),
             display_changed: Cell::new(false),
             exit_error: RefCell::new(None),
             exit_reason: Cell::new(None),
@@ -482,22 +519,41 @@ impl DeskPawController {
     }
 
     fn tick(&self) {
+        let pending_modal = self.tick_locked();
+        if let Some(modal) = pending_modal {
+            let mtm = self.mtm();
+            {
+                let _modal_guard = self.ivars().modal.enter_modal();
+                NSApplication::sharedApplication(mtm).activate();
+                match modal {
+                    PendingModal::InputMonitoring => keyboard::prompt_input_monitoring(mtm),
+                    PendingModal::Info(msg) => show_info_alert(mtm, msg),
+                }
+            }
+            // 模态框关闭后，若期间收到退出信号由下次 tick 处理；否则若用户曾点击程序坞则补开设置。
+            if !SIGNAL_QUIT.load(Ordering::SeqCst) && self.ivars().modal.take_pending_reopen() {
+                self.open_studio_now();
+            }
+        }
+    }
+
+    fn tick_locked(&self) -> Option<PendingModal> {
         let mtm = self.mtm();
-        let mut slot = self.ivars().state.borrow_mut();
+        let mut slot = self.ivars().modal.try_borrow_for_tick(&self.ivars().state)?;
         let Some(state) = slot.as_mut() else {
-            return;
+            return None;
         };
 
         if SIGNAL_QUIT.load(Ordering::SeqCst) {
             self.ivars().exit_reason.set(Some(Exit::Quit));
             state.stop(mtm, Exit::Quit);
-            return;
+            return None;
         }
 
         let raw_cursor = NSEvent::mouseLocation();
         let cursor = p2(raw_cursor.x, raw_cursor.y);
 
-        if SIGNAL_OPEN_STUDIO.swap(false, Ordering::SeqCst) {
+        if SIGNAL_OPEN_STUDIO.swap(false, Ordering::SeqCst) || self.ivars().modal.take_pending_reopen() {
             state.studio.open(mtm, state.store.settings(), cursor);
         }
 
@@ -554,7 +610,7 @@ impl DeskPawController {
                 *self.ivars().exit_error.borrow_mut() = Some(format!("更新无效：{why}"));
                 self.ivars().exit_reason.set(Some(Exit::Quit));
                 state.stop(mtm, Exit::Quit);
-                return;
+                return None;
             }
             _ => {}
         }
@@ -732,7 +788,7 @@ impl DeskPawController {
                 menu::EXIT => {
                     self.ivars().exit_reason.set(Some(Exit::Quit));
                     state.stop(mtm, Exit::Quit);
-                    return;
+                    return None;
                 }
                 _ => {}
             }
@@ -757,6 +813,8 @@ impl DeskPawController {
             }
         }
 
+        let mut pending_modal: Option<PendingModal> = None;
+
         if check_update || install_update {
             let info = state.updates.info();
             match state.updates.status() {
@@ -764,9 +822,11 @@ impl DeskPawController {
                     if ready_to_restart(&state.store) {
                         self.ivars().exit_reason.set(Some(Exit::Update));
                         state.stop(mtm, Exit::Update);
-                        return;
+                        return None;
                     }
-                    show_info_alert(mtm, "设置暂时无法保存，请检查磁盘空间和写入权限后再重启更新。");
+                    pending_modal = Some(PendingModal::Info(
+                        "设置暂时无法保存，请检查磁盘空间和写入权限后再重启更新。",
+                    ));
                 }
                 Status::Manual(_) => update::open_page(),
                 _ if check_update && info.button().1 => state.updates.check(),
@@ -794,7 +854,9 @@ impl DeskPawController {
             state.updates.content_status().action(),
         );
 
-        state.keyboard.sync(mtm, s_now.enabled && s_now.keyboard_interact, keyboard_toggled_on);
+        if state.keyboard.sync(s_now.enabled && s_now.keyboard_interact, keyboard_toggled_on) && pending_modal.is_none() {
+            pending_modal = Some(PendingModal::InputMonitoring);
+        }
         let (typed, key_zone) = state.keyboard.sample();
 
         let now = Instant::now();
@@ -806,7 +868,7 @@ impl DeskPawController {
             state.prev_pressed = NSEvent::pressedMouseButtons();
             state.overlay.set_visible(false);
             state.cursor_overlay.sync(mtm, false, false, cursor, 1.0);
-            return;
+            return pending_modal;
         }
 
         // 熟睡静止且无毛线球滚动时降频至 30fps，降低待机能耗。
@@ -817,7 +879,7 @@ impl DeskPawController {
         {
             state.sleep_skip = !state.sleep_skip;
             if state.sleep_skip {
-                return;
+                return pending_modal;
             }
         } else {
             state.sleep_skip = false;
@@ -985,7 +1047,7 @@ impl DeskPawController {
                 *self.ivars().exit_error.borrow_mut() = Some(format!("Metal 显示失败，程序已停止：{e}"));
                 self.ivars().exit_reason.set(Some(Exit::Quit));
                 state.stop(mtm, Exit::Quit);
-                return;
+                return None;
             };
             log(&format!("Metal 显示失败（第 {} 次，{} 毫秒后重试）：{e}", state.backoff.failures, wait.as_millis()));
         }
@@ -995,6 +1057,7 @@ impl DeskPawController {
             state.overlay.raise();
             state.raised = now;
         }
+        pending_modal
     }
 }
 

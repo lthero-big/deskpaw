@@ -1,5 +1,6 @@
 //! macOS `.dmg` 安装画面渲染、启动位置检测与「移到应用程序」安全替换逻辑（无平台依赖，支持全平台单测）。
 use cat_effects::FontSet;
+use std::cell::{Cell, RefCell, RefMut};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -464,7 +465,7 @@ fn paint_dmg_background(pm: &mut Pixmap, scale: f32, font: &FontSet, bold: &Font
         font,
         DMG_WIDTH_PT * 0.5,
         y_off + 344.0,
-        "安装后请从「应用程序」打开 · 首次运行若被系统拦截请看试用说明",
+        "首次打开被拦截：系统设置 → 隐私与安全性 → 仍要打开",
         12.0,
         MUTED,
     );
@@ -630,6 +631,103 @@ fn png_crc32(tag: &[u8; 4], data: &[u8]) -> u32 {
     !crc
 }
 
+/// 点击程序坞图标 / 菜单「设置…」时的重入调度决策。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReopenAction {
+    /// 当前无模态框阻塞且主状态可独占借用：立即打开或置前设置窗口。
+    OpenStudioNow,
+    /// 模态提示框打开中或主状态正被借用：激活应用把提示框带到最前，关闭后再补开设置窗口。
+    ActivateModalAndDefer,
+}
+
+/// 收到程序坞右键「退出」或 Cmd+Q 时的重入调度决策。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminateAction {
+    /// 无模态框阻塞且主状态可安全借用：立即清理资源并退出（`TerminateNow`）。
+    CleanupAndTerminateNow,
+    /// 模态提示框打开中或主状态正被借用：中止模态框并延后由主循环清理退出（`TerminateCancel`）。
+    AbortModalAndDeferQuit,
+}
+
+/// 保护 `DeskPawController` 在模态 `NSAlert.runModal()` 嵌套事件循环期间不发生 `RefCell` 重入 panic。
+#[derive(Default)]
+pub struct ModalGate {
+    modal_depth: Cell<usize>,
+    pending_reopen: Cell<bool>,
+}
+
+/// RAII 模态作用域守卫，离开作用域（含异常展开）时自动递减深度计数。
+pub struct ModalGuard<'a> {
+    gate: &'a ModalGate,
+}
+
+impl Drop for ModalGuard<'_> {
+    fn drop(&mut self) {
+        self.gate.modal_depth.set(self.gate.modal_depth.get().saturating_sub(1));
+    }
+}
+
+impl ModalGate {
+    pub fn enter_modal(&self) -> ModalGuard<'_> {
+        self.modal_depth.set(self.modal_depth.get().saturating_add(1));
+        ModalGuard { gate: self }
+    }
+
+    pub fn is_modal(&self) -> bool {
+        self.modal_depth.get() > 0
+    }
+
+    /// 定时器心跳入口：模态框打开期间或主状态已借出时直接跳过，绝不 panic。
+    pub fn try_borrow_for_tick<'a, T>(&self, state: &'a RefCell<Option<T>>) -> Option<RefMut<'a, Option<T>>> {
+        if self.is_modal() {
+            return None;
+        }
+        state.try_borrow_mut().ok()
+    }
+
+    /// 点击程序坞图标或「设置…」入口：模态框期间不重复借用，仅置前提示框并记录稍后打开设置。
+    pub fn try_reopen<'a, T>(&self, state: &'a RefCell<Option<T>>) -> (ReopenAction, Option<RefMut<'a, Option<T>>>) {
+        if self.is_modal() {
+            self.pending_reopen.set(true);
+            return (ReopenAction::ActivateModalAndDefer, None);
+        }
+        match state.try_borrow_mut() {
+            Ok(guard) => (ReopenAction::OpenStudioNow, Some(guard)),
+            Err(_) => {
+                self.pending_reopen.set(true);
+                (ReopenAction::ActivateModalAndDefer, None)
+            }
+        }
+    }
+
+    /// 模态框关闭后消费待补开的设置窗口请求。
+    pub fn take_pending_reopen(&self) -> bool {
+        if self.is_modal() {
+            return false;
+        }
+        self.pending_reopen.replace(false)
+    }
+
+    /// `applicationShouldTerminate:` 入口：模态框打开或主状态被借用时不直接 `borrow_mut`，改为中止模态框后退出。
+    pub fn try_should_terminate<'a, T>(
+        &self,
+        state: &'a RefCell<Option<T>>,
+    ) -> (TerminateAction, Option<RefMut<'a, Option<T>>>) {
+        if self.is_modal() {
+            return (TerminateAction::AbortModalAndDeferQuit, None);
+        }
+        match state.try_borrow_mut() {
+            Ok(guard) => (TerminateAction::CleanupAndTerminateNow, Some(guard)),
+            Err(_) => (TerminateAction::AbortModalAndDeferQuit, None),
+        }
+    }
+
+    /// `applicationWillTerminate:` 入口：始终使用非 panic 借用。
+    pub fn try_borrow_for_will_terminate<'a, T>(&self, state: &'a RefCell<Option<T>>) -> Option<RefMut<'a, Option<T>>> {
+        state.try_borrow_mut().ok()
+    }
+}
+
 /// 生成打包 `.dmg` 所需的 Retina 背景图，以及供验收确认的两张渲染预览图。
 pub fn write_dmg_assets(out_dir: &Path) -> Result<(), String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("无法创建输出目录：{e}"))?;
@@ -755,5 +853,61 @@ mod tests {
 
         let prompt_prev = image::open(tmp.path().join("move-to-applications-prompt-preview.png")).unwrap();
         assert_eq!((prompt_prev.width(), prompt_prev.height()), (960, 752));
+    }
+
+    /// 回归测试：系统模态提示框打开期间（或 `state` 正被 `tick()` 借用时），
+    /// 点击程序坞图标 / 触发设置菜单 / 定时器重入 / 程序坞右键退出均绝不发生 `RefCell` 二次借用 panic，
+    /// 提示框关闭后正常补开设置并恢复心跳。
+    #[test]
+    fn modal_gate_prevents_reentrant_borrow_panic_on_dock_reopen_and_terminate() {
+        let gate = ModalGate::default();
+        let state = RefCell::new(Some(42u32));
+
+        // 场景 A：tick() 持有 RefCell 借用期间（模拟未释放借用时发生嵌套重入）
+        {
+            let _held = state.borrow_mut();
+            assert!(gate.try_borrow_for_tick(&state).is_none());
+            let (action, guard) = gate.try_reopen(&state);
+            assert_eq!(action, ReopenAction::ActivateModalAndDefer);
+            assert!(guard.is_none());
+            let (term, tguard) = gate.try_should_terminate(&state);
+            assert_eq!(term, TerminateAction::AbortModalAndDeferQuit);
+            assert!(tguard.is_none());
+            assert!(gate.try_borrow_for_will_terminate(&state).is_none());
+        }
+        // 借用释放后，之前点程序坞留下的打开请求可被消费，且不会丢失
+        assert!(gate.take_pending_reopen());
+        assert!(!gate.take_pending_reopen());
+
+        // 场景 B：已释放 state 借用后弹出模态 NSAlert（modal_depth > 0）
+        {
+            let _modal = gate.enter_modal();
+            assert!(gate.is_modal());
+            // 模态期间定时器心跳被抑制
+            assert!(gate.try_borrow_for_tick(&state).is_none());
+            // 点程序坞图标：把提示框带到最前，并记下关闭后补开设置
+            let (action, guard) = gate.try_reopen(&state);
+            assert_eq!(action, ReopenAction::ActivateModalAndDefer);
+            assert!(guard.is_none());
+            // 模态期间不提前消费 pending_reopen
+            assert!(!gate.take_pending_reopen());
+            // 模态期间右键程序坞「退出」：中止模态并延后由主循环清理退出
+            let (term, tguard) = gate.try_should_terminate(&state);
+            assert_eq!(term, TerminateAction::AbortModalAndDeferQuit);
+            assert!(tguard.is_none());
+        }
+
+        // 模态框关闭后：恢复正常，消费补开设置请求，心跳与退出均恢复独占借用
+        assert!(!gate.is_modal());
+        assert!(gate.take_pending_reopen());
+        assert!(gate.try_borrow_for_tick(&state).is_some());
+        let (action, guard) = gate.try_reopen(&state);
+        assert_eq!(action, ReopenAction::OpenStudioNow);
+        assert_eq!(guard.unwrap().as_ref(), Some(&42));
+        let (term, tguard) = gate.try_should_terminate(&state);
+        assert_eq!(term, TerminateAction::CleanupAndTerminateNow);
+        assert!(tguard.is_some());
+        drop(tguard);
+        assert!(gate.try_borrow_for_will_terminate(&state).is_some());
     }
 }
