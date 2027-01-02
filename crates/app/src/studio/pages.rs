@@ -476,18 +476,7 @@ fn preferences(
             p.text(348, y, group, 16, INK, true);
             if group == "更新" {
                 let active = info.button().1 && !matches!(info.content, crate::update::ContentStatus::Downloading(_));
-                let label = "检查更新";
-                p.text(
-                    916 - p.measure(label, 14, true).ceil() as i32,
-                    y,
-                    label,
-                    14,
-                    if active { RED } else { MUTED },
-                    true,
-                );
-                if active {
-                    p.hit(816, y - 18, 100, 36, CheckUpdate);
-                }
+                p.button(804, y - 17, 112, "检查更新", active.then_some(CheckUpdate), false);
             } else if group == "快捷键" {
                 p.text(
                     438,

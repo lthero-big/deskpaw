@@ -276,8 +276,12 @@ impl Canvas {
             r.h > 0
         })
     }
-    pub fn button(&mut self, x: i32, y: i32, w: i32, s: &str, a: Action, on: bool) {
+    pub fn button(&mut self, x: i32, y: i32, w: i32, s: &str, action: impl Into<Option<Action>>, on: bool) {
         self.panel(x, y, w, 34, false);
+        let Some(a) = action.into() else {
+            self.text(-x - w / 2, y + 17, s, 14, 0xb6aca5, true);
+            return;
+        };
         if on {
             self.rect(x, y, w, 34, 11, RED)
         }

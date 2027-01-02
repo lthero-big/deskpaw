@@ -2319,6 +2319,43 @@ mod tests {
         }
     }
     #[test]
+    fn check_update_button() {
+        use crate::update::{ContentStatus, Status, UpdateInfo};
+        let _alone = alone();
+        for z in [100, 150] {
+            let Some(mut ui) = studio(z, "marmalade") else { return };
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(100);
+            let mut center = None;
+            for (name, software, content) in [
+                ("enabled", Status::UpToDate, ContentStatus::UpToDate),
+                ("disabled", Status::Checking, ContentStatus::Checking),
+                ("software", Status::Downloading(cat_update::Version(1, 1, 0)), ContentStatus::Idle),
+                ("content", Status::UpToDate, ContentStatus::Downloading(50)),
+            ] {
+                ui.update_info(UpdateInfo { software, content, content_version: cat_update::content::BUILTIN });
+                let (_, _, frame) = ui.frame(0.6);
+                if let Some(dir) = std::env::var_os("BUTTON_SHOTS") {
+                    save_pixmap_png(frame, std::path::PathBuf::from(dir).join(format!("{name}-{z}.png")));
+                }
+                let hits = &ui.canvas.hits;
+                if name == "enabled" {
+                    let (r, _) = hits.iter().find(|(_, a)| *a == CheckUpdate).unwrap();
+                    assert_eq!((r.x, r.w, r.h), (804, 112, 34));
+                    center = Some(r.y + 17);
+                    assert!(r.y >= 150 && r.y + r.h <= 610);
+                }
+                let y = center.unwrap();
+                for (x, dy) in [(803, 0), (804, 0), (915, 0), (916, 0), (860, -18), (860, -17), (860, 16), (860, 17)] {
+                    let inside = (804..916).contains(&x) && (-17..17).contains(&dy);
+                    let hit = hits.iter().any(|(r, a)| *a == CheckUpdate && r.contains(x, y + dy));
+                    assert_eq!(hit, inside && name == "enabled");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn activity_controls() {
         let _alone = alone();
         for z in [100, 150] {
