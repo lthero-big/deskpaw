@@ -74,7 +74,7 @@ impl Backdrop {
                 0,
                 0,
                 size.0,
-                size.1,
+                size.1 - 1, // 默认留一行像素，只有全屏测试才铺满屏幕。
                 None,
                 None,
                 Some(instance),
@@ -509,7 +509,7 @@ impl Drop for Cleanup {
     }
 }
 
-fn check(display: &str, own: &[[u8; 4]]) {
+fn check(display: &str, own: &[[u8; 4]], backdrop: HWND) {
     let foreground = unsafe { GetForegroundWindow() };
     unsafe { SetCursorPos(200, 200) }.unwrap();
     let launched = Instant::now();
@@ -566,6 +566,26 @@ fn check(display: &str, own: &[[u8; 4]]) {
     let dot = arrow();
     unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.unwrap();
     wait_for("重新加载指针后再次替换", 5, || arrow() == dot);
+
+    // 用刚刚接收点击的无边框窗口模拟全屏，验证恢复和手动关闭的优先级。
+    let resize = |full: bool| unsafe {
+        let w = GetSystemMetrics(SM_CXSCREEN);
+        let h = GetSystemMetrics(SM_CYSCREEN) - i32::from(!full);
+        SetWindowPos(backdrop, None, 0, 0, w, h, SWP_NOZORDER).unwrap();
+    };
+    resize(true);
+    wait_for("全屏隐藏并还原箭头", 3, || overlay().is_none() && arrow() == own);
+    resize(false);
+    wait_for("退出全屏后恢复", 3, || overlay().is_some() && arrow() == dot);
+    resize(true);
+    wait_for("再次全屏", 3, || overlay().is_none() && arrow() == own);
+    press_hotkey();
+    pump(Duration::from_millis(300));
+    resize(false);
+    pump(Duration::from_millis(1100));
+    assert!(overlay().is_none() && arrow() == own, "退出全屏覆盖了手动关闭");
+    press_hotkey();
+    wait_for("重新启用", 3, || overlay().is_some() && arrow() == dot);
 
     // 快捷键
     press_hotkey();
@@ -2182,8 +2202,8 @@ fn works_on_a_real_desktop() {
     takes_over_from_legacy_instance(&own);
     plays_back_and_logs(&own);
     footprint_cost(&own);
-    check("wgpu", &own);
-    check("layered", &own);
+    check("wgpu", &own, backdrop.0);
+    check("layered", &own, backdrop.0);
     maid_set_startup(&own);
     settings_window(&own);
     for display in ["wgpu", "layered"] {

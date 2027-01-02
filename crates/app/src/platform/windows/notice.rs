@@ -7,21 +7,26 @@ use windows::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-pub fn fullscreen() -> bool {
+pub fn fullscreen() -> Option<RECT> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() {
-            return false;
+            return None;
         }
         let mut r = RECT::default();
         let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        GetWindowRect(hwnd, &mut r).is_ok()
-            && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m).as_bool()
-            && r.left <= m.rcMonitor.left
-            && r.top <= m.rcMonitor.top
-            && r.bottom >= m.rcMonitor.bottom
-            && r.right >= m.rcMonitor.right
-            && (!IsZoomed(hwnd).as_bool() || GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0 == 0)
+        GetWindowRect(hwnd, &mut r).ok()?;
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m).ok().ok()?;
+        let mut class = [0; 64];
+        let n = GetClassNameW(hwnd, &mut class);
+        let shell = matches!(
+            String::from_utf16_lossy(&class[..n as usize]).as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        );
+        let caption = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+        let bounds = |r: RECT| [r.left, r.top, r.right, r.bottom];
+        cat_core::Fullscreen::covers(bounds(r), bounds(m.rcMonitor), shell, IsZoomed(hwnd).as_bool() && caption)
+            .then_some(m.rcMonitor)
     }
 }
 

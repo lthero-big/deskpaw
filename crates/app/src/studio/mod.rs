@@ -122,6 +122,8 @@ pub enum Field {
     Audio,
     ClickSound,
     Keys,
+    Aside,
+    Fullscreen,
     Speed,
     Tracks,
     TrackTime,
@@ -289,6 +291,8 @@ pub fn edit(s: &mut Settings, cat: CatalogView<'_>, a: Action, value: f64, seed:
         Toggle(Nap) => s.naps = !s.naps,
         Toggle(Audio) => s.sounds = !s.sounds,
         Toggle(Keys) => s.keyboard_interact = !s.keyboard_interact,
+        Toggle(Aside) => s.step_aside = !s.step_aside,
+        Toggle(Fullscreen) => s.hide_fullscreen = !s.hide_fullscreen,
         Slide(f) if input::numeric_spec(f).is_some() => {
             let allowed = match f {
                 Volume => s.sounds,
@@ -1681,6 +1685,7 @@ mod tests {
         apply(Slide(Opacity), -1.);
         apply(Slide(OutlineWidth), 0.75);
         apply(OutlineColorPick(Some(0x7ab8e8)), 0.);
+        apply(Toggle(Audio), 0.);
         apply(Slide(Volume), 0.);
         apply(Toggle(ClickSound), 0.);
         apply(Toggle(Audio), 0.);
@@ -2310,11 +2315,25 @@ mod tests {
             ui.scroll = step;
             ui.dirty = true;
             ui.frame(0.6);
-            assert!(!ui
-                .canvas
-                .hits
-                .iter()
-                .any(|(_, a)| matches!(a, Toggle(Bat | IdleMoves) | ToyPick(_))));
+            assert!(!ui.canvas.hits.iter().any(|(_, a)| matches!(a, Toggle(Bat | IdleMoves) | ToyPick(_))));
+        }
+    }
+    #[test]
+    fn activity_controls() {
+        let _alone = alone();
+        for z in [100, 150] {
+            let Some(mut ui) = studio(z, "marmalade") else { return };
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(9);
+            let (_, _, frame) = ui.frame(0.6);
+            if let Some(dir) = std::env::var_os("ACTIVITY_SHOTS") {
+                save_pixmap_png(frame, std::path::PathBuf::from(dir).join(format!("activity-{z}.png")));
+            }
+            press(&mut ui, Toggle(Aside));
+            press(&mut ui, Toggle(Fullscreen));
+            assert!(ui.settings.step_aside && !ui.settings.hide_fullscreen);
+            press(&mut ui, Toggle(Keys));
+            assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Aside)));
         }
     }
     /// 脚印与设置项单击生效，更新状态决定按钮能否点击。
@@ -2548,6 +2567,7 @@ mod tests {
     fn numeric_input_controls() {
         let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
+        ui.settings.sounds = true;
         press(&mut ui, Page(PAGE_SETTINGS));
         assert!(!ui.settings.keyboard_interact);
         let type_str = |ui: &mut Studio, s: &str| {
@@ -3064,8 +3084,9 @@ mod tests {
             };
             click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(13);
+            ui.wheel(15);
             shot(&mut ui, "11-sound");
+            press(&mut ui, Toggle(Audio));
             click(&mut ui, 890, 402);
             assert!(!ui.settings.sounds);
             click(&mut ui, 790, 448);

@@ -32,6 +32,7 @@ impl Desk {
         self.f.step(DT, &m, &mut ());
         let moved = hypot(self.f.pos.x - old.x, self.f.pos.y - old.y);
         if self.f.playing_ball() {
+            assert!(!self.f.can_step_aside());
             assert!(moved <= self.f.chase_limit * DT + 1e-6, "玩球时瞬移 {moved}");
         }
         if let (Some(v), Some(b)) = (self.f.ball_hit, self.ball.as_mut()) {

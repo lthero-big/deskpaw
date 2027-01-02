@@ -13,17 +13,8 @@ fn defaults_and_limits() -> io::Result<()> {
     let s = store.settings();
     assert_eq!(s.selected, "midnight");
     assert_eq!(s.toy, Plaything::Yarn);
-    assert!(s.enabled && s.hide_pointer && s.show_dot && s.hide_typing && s.naps && s.sounds);
-    assert_eq!(
-        (
-            s.size,
-            s.opacity,
-            s.follow_speed,
-            s.drag_speed(),
-            s.sound_volume
-        ),
-        (72., 1., 24., 40., 0.5)
-    );
+    assert!(s.enabled && s.hide_pointer && s.show_dot && !s.step_aside && s.hide_fullscreen && s.naps && !s.sounds);
+    assert_eq!((s.size, s.opacity, s.follow_speed, s.drag_speed(), s.sound_volume), (72., 1., 24., 40., 0.5));
     store.update(|s| {
         s.size = 0.;
         s.opacity = -1.;
@@ -699,5 +690,29 @@ fn existing_midnight_style_wins_even_when_explicitly_undressed() -> io::Result<(
     assert_eq!(s.coat_hex("midnight", "fur"), Some(0xabcdef));
     assert!(!s.outfits.contains_key("santa"));
     assert!(!s.coats.contains_key("santa"));
+    Ok(())
+}
+
+#[test]
+fn old_typing_preference_is_inert() -> io::Result<()> {
+    for old in [
+        json!({"hideTyping":true}),
+        json!({"hide_typing":true,"sounds":false}),
+        json!({"hideTyping":true,"sounds":true}),
+    ] {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("settings.json"), old.to_string())?;
+        let mut store = Store::open(&dir)?;
+        assert!(!store.settings().step_aside && store.settings().hide_fullscreen);
+        assert_eq!(store.settings().sounds, old["sounds"] == true);
+        store.update(|s| {
+            s.step_aside = true;
+            s.hide_fullscreen = false;
+        })?;
+        store.flush()?;
+        drop(store);
+        let reopened = Store::open(&dir)?;
+        assert!(reopened.settings().step_aside && !reopened.settings().hide_fullscreen);
+    }
     Ok(())
 }

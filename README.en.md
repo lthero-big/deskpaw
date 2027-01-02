@@ -73,6 +73,7 @@
 | **Smooth & Lightweight** | Fluid motion transitions with zero hard cuts; redraws only the small area around your pet for minimal CPU/GPU footprint. |
 | **7-Type Content Updates** | Signed app auto-updates plus independent content packs for animals, garments, theme sets, idle moves, sounds, toys, and footprints—no full reinstall needed. |
 | **Out of Your Way** | 6 customizable global hotkeys, optional per-user launch at startup (no admin privileges), and optional 15-zone privacy-first keyboard interaction. |
+| **Fewer interruptions (Windows)** | Sound starts off. A foreground fullscreen window hides the pet on that display by default. Optional typing avoidance uses only last-input time and mouse activity in follow mode, with keyboard interaction off. |
 
 ## Privacy & Security
 

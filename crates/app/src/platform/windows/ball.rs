@@ -21,10 +21,13 @@ impl Ball {
             drawn: LastDrawn::new(),
         })
     }
-    pub fn hide(&mut self) {
-        self.yarn.remove();
+    pub fn suspend(&mut self) {
         self.drawn.forget();
         self.window.show(false);
+    }
+    pub fn hide(&mut self) {
+        self.yarn.remove();
+        self.suspend();
     }
     /// 放在 `at` 旁边不动，或收起。
     pub fn toggle(&mut self, at: POINT, scale: f64) {
