@@ -921,7 +921,7 @@ fn follow_mouse(
         let s = store.settings();
         if !s.hide_fullscreen || origin.is_some() {
             fullscreen = Default::default();
-        } else if poll_screen || jump || edited {
+        } else if poll_screen {
             let pt = if s.follow_cursor { at } else { desktop::point(scene.feet()) };
             fullscreen
                 .sample(covered.is_some_and(|r| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom));

@@ -1,12 +1,18 @@
-/// Hide immediately. Require two consecutive clear samples before showing again.
+/// Require two successive samples before changing visibility in either direction.
 #[derive(Default)]
-pub struct Fullscreen(u8);
+pub struct Fullscreen {
+    hidden: bool,
+    pending: bool,
+}
 impl Fullscreen {
     pub fn sample(&mut self, covered: bool) {
-        self.0 = if covered { 2 } else { self.0.saturating_sub(1) };
+        if self.pending && covered != self.hidden {
+            self.hidden = covered;
+        }
+        self.pending = covered != self.hidden;
     }
     pub fn hidden(&self) -> bool {
-        self.0 != 0
+        self.hidden
     }
     pub fn covers(window: [i32; 4], screen: [i32; 4], shell: bool, maximized_with_caption: bool) -> bool {
         !shell
@@ -24,7 +30,7 @@ pub struct InputActivity {
     last: Option<u32>,
     quiet: f64,
     since: Option<f64>,
-    consecutive: bool,
+    changes: u8,
 }
 impl InputActivity {
     /// Read the anonymous timestamp lazily. Disabled and blocked modes never query the system.
@@ -62,12 +68,13 @@ impl InputActivity {
         if mouse || stamp.is_none() {
             self.quiet = 0.;
             self.since = None;
-            self.consecutive = false;
+            self.changes = 0;
         } else if changed && self.quiet > 0.08 {
-            self.consecutive = self.since.is_some_and(|age| age < 0.7);
+            // Three keys can produce six changes (down and up). No key data is available.
+            self.changes = if self.since.is_some_and(|age| age < 0.9) { self.changes.saturating_add(1) } else { 1 };
             self.since = Some(0.);
         }
-        self.consecutive && self.since.is_some_and(|age| age < 0.9)
+        self.changes >= 7 && self.since.is_some_and(|age| age < 0.9)
     }
 }
 
@@ -84,6 +91,10 @@ mod tests {
         assert!(!Fullscreen::covers([-1920, 0, 0, 1040], screen, false, false));
         assert!(!Fullscreen::covers([0, 0, 1920, 1080], screen, false, false));
         let mut f = Fullscreen::default();
+        for covered in [true, false, true] {
+            f.sample(covered);
+            assert!(!f.hidden());
+        }
         for covered in [true, false, true, false] {
             f.sample(covered);
             assert!(f.hidden());
@@ -109,18 +120,42 @@ mod tests {
         }
     }
     #[test]
-    fn mouse_and_timeout_cancel_bursts() {
-        let mut a = InputActivity::default();
-        for i in 0..10 {
-            assert!(!a.sample(0.1, Some(i), true));
+    fn single_keys_and_shortcuts_never_start_typing() {
+        for hold in [3, 5, 7] {
+            for keys in 1..=3 {
+                let mut a = InputActivity::default();
+                let mut stamp = 0;
+                for frame in 0..100 {
+                    // One timestamp change per press and one per release, in reverse order.
+                    if (0..keys).any(|i| frame == 10 + i || frame == 10 + hold + keys - 1 - i) {
+                        stamp += 1;
+                    }
+                    assert!(!a.sample(1. / 60., Some(stamp), false), "{keys} keys, held {hold} frames");
+                }
+            }
         }
-        assert!(!a.sample(0.1, Some(10), false));
-        assert!(a.sample(0.1, Some(11), false));
-        assert!(a.sample(0.4, Some(11), false));
-        assert!(!a.sample(0.6, Some(11), false));
-        assert!(!a.sample(0.1, Some(12), false));
-        assert!(a.sample(0.1, Some(13), false));
-        assert!(!a.sample(0.01, Some(14), true));
-        assert!(!a.sample(0.01, Some(15), false));
+    }
+
+    #[test]
+    fn normal_and_slow_typing_survive_releases_until_mouse_or_timeout() {
+        for period in [9, 40] {
+            let mut a = InputActivity::default();
+            let mut stamp = 0;
+            for frame in 0..(5 * period) {
+                if frame % period == 0 || frame % period == 4 {
+                    stamp += 1;
+                }
+                let typing = a.sample(1. / 60., Some(stamp), false);
+                if frame >= 4 * period {
+                    assert!(typing);
+                }
+            }
+            assert!(!a.sample(1., Some(stamp), false));
+            for i in 1..=7 {
+                assert_eq!(a.sample(0.1, Some(stamp + i), false), i == 7);
+            }
+            assert!(!a.sample(0.01, Some(stamp + 8), true));
+            assert!(!a.sample(0.01, Some(stamp + 9), false));
+        }
     }
 }

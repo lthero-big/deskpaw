@@ -7,6 +7,23 @@ use windows::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+fn owner_name(hwnd: windows::Win32::Foundation::HWND) -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let mut pid = 0;
+    let mut path = [0; 512];
+    let mut len = path.len() as u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let process = super::Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len).ok()?;
+    }
+    let path = std::path::PathBuf::from(String::from_utf16_lossy(&path[..len as usize]));
+    Some(path.file_name()?.to_str()?.to_owned())
+}
+
 pub fn fullscreen() -> Option<RECT> {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -19,10 +36,8 @@ pub fn fullscreen() -> Option<RECT> {
         GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m).ok().ok()?;
         let mut class = [0; 64];
         let n = GetClassNameW(hwnd, &mut class);
-        let shell = matches!(
-            String::from_utf16_lossy(&class[..n as usize]).as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-        );
+        let class = String::from_utf16_lossy(&class[..n as usize]);
+        let shell = super::super::shell::is_shell(&class, || owner_name(hwnd));
         let caption = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
         let bounds = |r: RECT| [r.left, r.top, r.right, r.bottom];
         cat_core::Fullscreen::covers(bounds(r), bounds(m.rcMonitor), shell, IsZoomed(hwnd).as_bool() && caption)

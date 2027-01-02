@@ -5,6 +5,8 @@ mod macos;
 mod windows;
 #[cfg(any(windows, test))]
 mod zones;
+#[cfg(any(windows, test))]
+mod shell;
 #[cfg(target_os = "macos")]
 pub use self::macos::{report, run};
 #[cfg(windows)]
