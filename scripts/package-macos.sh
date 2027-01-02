@@ -20,23 +20,24 @@ if [ ! -x "$BIN_PATH" ]; then
 fi
 
 WORK=$(mktemp -d)
-MOUNT_DIR=""
-VERIFY_MNT=""
-detach_mount() {
-    local target=$1
-    if [ -n "$target" ] && [ -d "$target" ] && mount | grep -Fq " on $target "; then
-        for _ in 1 2 3 4 5; do
-            if hdiutil detach "$target" -quiet 2>/dev/null; then
-                return 0
-            fi
-            sleep 1
-        done
-        hdiutil detach -force "$target" -quiet || true
+RW_DEV=""
+VERIFY_DEV=""
+detach_device() {
+    local dev=$1
+    if [ -z "$dev" ]; then
+        return 0
     fi
+    for _ in 1 2 3 4 5; do
+        if hdiutil detach "$dev" -quiet 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+    done
+    hdiutil detach -force "$dev" -quiet 2>/dev/null || true
 }
 cleanup() {
-    detach_mount "$MOUNT_DIR"
-    detach_mount "$VERIFY_MNT"
+    detach_device "$RW_DEV"
+    detach_device "$VERIFY_DEV"
     rm -rf -- "$WORK"
 }
 trap cleanup EXIT
@@ -209,9 +210,16 @@ hdiutil create \
     -size 48m \
     "$RW_DMG"
 
-MOUNT_DIR="$WORK/mnt-rw"
-mkdir -p "$MOUNT_DIR"
-hdiutil attach -readwrite -noverify -noautoopen -mountpoint "$MOUNT_DIR" "$RW_DMG"
+# 挂载到 /Volumes/ 下的标准卷路径，确保 Finder 能识别该磁盘并写入 .DS_Store 布局。
+ATTACH_OUT=$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG")
+echo "$ATTACH_OUT"
+RW_DEV=$(echo "$ATTACH_OUT" | awk '/^\/dev\/disk/ { print $1; exit }')
+MOUNT_DIR=$(echo "$ATTACH_OUT" | awk -F'\t' '/\/Volumes\// { print $NF; exit }')
+if [ -z "$RW_DEV" ] || [ -z "$MOUNT_DIR" ] || [ ! -d "$MOUNT_DIR" ]; then
+    echo "Failed to parse attached DMG device/mountpoint" >&2
+    exit 1
+fi
+DISK_NAME=$(basename "$MOUNT_DIR")
 
 if command -v SetFile >/dev/null 2>&1; then
     SetFile -a C "$MOUNT_DIR" || true
@@ -220,7 +228,7 @@ if command -v SetFile >/dev/null 2>&1; then
 fi
 
 # 通过 Finder AppleScript 写入窗口外观与图标位置（左 DeskPaw.app，右 Applications）；设置 30 秒超时避免无界面环境卡死。
-if perl -e 'alarm 30; exec @ARGV' osascript - "$VOL_NAME" <<'APPLESCRIPT'
+if perl -e 'alarm 30; exec @ARGV' osascript - "$DISK_NAME" <<'APPLESCRIPT'
 on run argv
     set volName to item 1 of argv
     tell application "Finder"
@@ -256,18 +264,23 @@ if [ -f "$MOUNT_DIR/.DS_Store" ]; then
     echo "Verified .DS_Store written ($(wc -c < "$MOUNT_DIR/.DS_Store") bytes)."
 fi
 
-bless --folder "$MOUNT_DIR" --openfolder "$MOUNT_DIR" || true
 sync
-detach_mount "$MOUNT_DIR"
+detach_device "$RW_DEV"
+RW_DEV=""
 
 # 压缩为只读 UDZO 安装镜像。
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_OUT"
 
 # 完整校验最终 .dmg：镜像完整性、挂载可见性、程序与「应用程序」链接、背景图、签名以及 Dock 图标配置。
 hdiutil verify "$DMG_OUT"
-VERIFY_MNT="$WORK/mnt-verify"
-mkdir -p "$VERIFY_MNT"
-hdiutil attach -nobrowse -readonly -mountpoint "$VERIFY_MNT" "$DMG_OUT"
+VERIFY_OUT=$(hdiutil attach -nobrowse -readonly "$DMG_OUT")
+echo "$VERIFY_OUT"
+VERIFY_DEV=$(echo "$VERIFY_OUT" | awk '/^\/dev\/disk/ { print $1; exit }')
+VERIFY_MNT=$(echo "$VERIFY_OUT" | awk -F'\t' '/\/Volumes\// { print $NF; exit }')
+if [ -z "$VERIFY_DEV" ] || [ -z "$VERIFY_MNT" ] || [ ! -d "$VERIFY_MNT" ]; then
+    echo "Failed to attach final DMG for verification" >&2
+    exit 1
+fi
 
 test -d "$VERIFY_MNT/DeskPaw.app"
 test -x "$VERIFY_MNT/DeskPaw.app/Contents/MacOS/deskpaw"
@@ -284,7 +297,8 @@ fi
 codesign --verify --deep --strict --verbose=2 "$VERIFY_MNT/DeskPaw.app"
 file "$VERIFY_MNT/DeskPaw.app/Contents/MacOS/deskpaw"
 
-detach_mount "$VERIFY_MNT"
+detach_device "$VERIFY_DEV"
+VERIFY_DEV=""
 
 echo "Packaged & verified: $DMG_OUT"
 ls -lh "$DMG_OUT" "$OUT_ABS/dmg-install-window-preview.png" "$OUT_ABS/move-to-applications-prompt-preview.png"
