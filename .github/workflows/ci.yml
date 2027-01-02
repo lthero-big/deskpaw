@@ -425,6 +425,7 @@ jobs:
       - run: npm --prefix site ci
       - run: npm --prefix site run build
       - run: npm --prefix site run typecheck
+      - run: node site/scripts/check-release-version.mjs --check-dist
       - name: Verify built assets
         run: |
           test -s site/dist/index.html

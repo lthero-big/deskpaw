@@ -6,16 +6,16 @@
 
 [简体中文](README.md) · English
 
-[![Release v1.0.0](https://img.shields.io/badge/release-v1.0.0-0D1520?style=flat-square)](https://github.com/lthero-big/deskpaw/releases/latest)
+[![Release v1.0.1](https://img.shields.io/badge/release-v1.0.1-0D1520?style=flat-square)](https://github.com/lthero-big/deskpaw/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?style=flat-square)](#download--install)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-EA580C?style=flat-square)](#architecture--docs)
 [![License](https://img.shields.io/badge/license-MITNC--1.1-475569?style=flat-square)](LICENSE)
 
 <br/>
 
-[![Download Windows v1.0.0](https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20Download%20Windows%20v1.0.0-0D1520?style=for-the-badge)](https://github.com/lthero-big/deskpaw/releases/latest)&nbsp;&nbsp;[![Try Live at lthero.cat](https://img.shields.io/badge/%F0%9F%8C%90%20Try%20Live%20at%20lthero.cat-3AA8FF?style=for-the-badge)](https://lthero.cat/)
+[![Download Windows v1.0.1](https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20Download%20Windows%20v1.0.1-0D1520?style=for-the-badge)](https://github.com/lthero-big/deskpaw/releases/latest)&nbsp;&nbsp;[![Try Live at lthero.cat](https://img.shields.io/badge/%F0%9F%8C%90%20Try%20Live%20at%20lthero.cat-3AA8FF?style=for-the-badge)](https://lthero.cat/)
 
-**[Latest Release](https://github.com/lthero-big/deskpaw/releases/latest)** · **[Windows x64 ZIP (v1.0.0)](https://github.com/lthero-big/deskpaw/releases/download/v1.0.0/DeskPaw-1.0.0-windows-x64.zip)** · **[Portable EXE (v1.0.0)](https://github.com/lthero-big/deskpaw/releases/download/v1.0.0/deskpaw-1.0.0.exe)** · **[Live Web Playground](https://lthero.cat/)**
+**[Latest Release](https://github.com/lthero-big/deskpaw/releases/latest)** · **[Windows x64 ZIP (v1.0.1)](https://github.com/lthero-big/deskpaw/releases/download/v1.0.1/DeskPaw-1.0.1-windows-x64.zip)** · **[Portable EXE (v1.0.1)](https://github.com/lthero-big/deskpaw/releases/download/v1.0.1/deskpaw-1.0.1.exe)** · **[Live Web Playground](https://lthero.cat/)**
 
 [Download & Install](#download--install) · [Screenshots](#screenshots) · [Features](#features) · [Privacy & Security](#privacy--security) · [Architecture & Docs](#architecture--docs) · [Attribution & License](#attribution--license)
 
@@ -30,12 +30,13 @@
 | Option | Details | Link |
 |---|---|---|
 | **GitHub Releases (Recommended)** | Always points to the latest release & changelog | [releases/latest](https://github.com/lthero-big/deskpaw/releases/latest) |
-| **Windows x64 ZIP (`v1.0.0`)** | Standard archive—unzip and run, no installer | [DeskPaw-1.0.0-windows-x64.zip](https://github.com/lthero-big/deskpaw/releases/download/v1.0.0/DeskPaw-1.0.0-windows-x64.zip) |
-| **Windows x64 Portable EXE (`v1.0.0`)** | Single-file executable—double-click to launch | [deskpaw-1.0.0.exe](https://github.com/lthero-big/deskpaw/releases/download/v1.0.0/deskpaw-1.0.0.exe) |
+| **Windows x64 ZIP (`v1.0.1`)** | Standard archive—unzip and run, no installer | [DeskPaw-1.0.1-windows-x64.zip](https://github.com/lthero-big/deskpaw/releases/download/v1.0.1/DeskPaw-1.0.1-windows-x64.zip) |
+| **Windows x64 Portable EXE (`v1.0.1`)** | Single-file executable—double-click to launch | [deskpaw-1.0.1.exe](https://github.com/lthero-big/deskpaw/releases/download/v1.0.1/deskpaw-1.0.1.exe) |
 | **Live Web Playground** | Real-time WebGL2 dress-up & interaction in browser | [https://lthero.cat/](https://lthero.cat/) |
 
 - **Requirements**: Windows 10 / 11 (64-bit), DirectX 12 by default with automatic fallback when no GPU is present (macOS port in progress).
 - **Quick Start**: Unzip and run `deskpaw.exe` to launch your pet and Settings window; toggle visibility anytime via tray icon or `Ctrl+Alt+Shift+C`.
+- **First Content Pack**: Adds Beaver, Shark, Crocodile, Panda, and Cabbage Dog—requires `v1.0.1`; click "Updates" in the app to install.
 - **SmartScreen Notice**: The executable is currently unsigned. If Windows SmartScreen warns on first launch, click **More info → Run anyway**.
 
 ## Screenshots
