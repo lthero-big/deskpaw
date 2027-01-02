@@ -2860,6 +2860,50 @@ mod tests {
         }
     }
     #[test]
+    fn desktop_settings_click_targets() {
+        use crate::update::{ContentStatus, Status, UpdateInfo};
+        let _alone = alone();
+        for z in [100, 150] {
+            let Some(mut ui) = studio(z, "marmalade") else { return };
+            let hit = |ui: &Studio, x, y| {
+                ui.canvas.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a)
+            };
+            assert_eq!(hit(&ui, 704, 34), Some(Page(PAGE_SETTINGS)));
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.update_info(UpdateInfo {
+                software: Status::UpToDate,
+                content: ContentStatus::UpToDate,
+                content_version: cat_update::content::BUILTIN,
+            });
+            ui.frame(0.6);
+            for x in [565, 807] {
+                assert_eq!(hit(&ui, x, 218), Some(Slide(Size)));
+            }
+            // 与 desktop.rs 的 custom_hotkeys 一致，第一次组合键冲突后再录制 F8。
+            let conflict = cat_settings::Hotkey { mods: 7, vk: b'2' };
+            let f8 = cat_settings::Hotkey { mods: 0, vk: 119 };
+            ui.settings.hotkeys[2] = Some(conflict);
+            ui.wheel(23);
+            for key in [conflict, f8] {
+                ui.frame(0.6);
+                assert_eq!(hit(&ui, 620, 218), Some(Record(0)));
+                ui.input(620, 218, true);
+                ui.release();
+                assert_eq!(ui.shortcuts.recording, Some(0));
+                let action = ui.record_key(key).map(|edit| edit.0);
+                assert_eq!(action, (key == f8).then_some(Bind(0, Some(f8))));
+            }
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(40);
+            ui.frame(0.6);
+            assert_eq!(hit(&ui, 890, 218), Some(Toggle(Autostart)));
+            assert_eq!(hit(&ui, 890, 264), Some(Toggle(Startup)));
+            assert_eq!(hit(&ui, 888, 310), Some(CheckUpdate));
+            assert_eq!(hit(&ui, 922, 34), Some(Close));
+        }
+    }
+
+    #[test]
     fn shortcut_recording() {
         use cat_settings::{DEFAULT_KEYS, Hotkey};
         let _alone = alone();

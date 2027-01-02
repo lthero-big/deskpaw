@@ -811,7 +811,8 @@ fn custom_hotkeys(own: &[[u8; 4]]) {
     click_studio(704, 34);
     wait_for("快捷键设置页", 60, || differs(&studio_page("keys-top"), &first) > 10);
     let top = studio_page("keys-top");
-    let down = WPARAM(((-120 * 21i32) << 16) as u32 as usize);
+    // 将快捷键标题滚到首行，让两次 (620, 218) 都命中「显示 / 隐藏宠物」。
+    let down = WPARAM(((-120 * 23i32) << 16) as u32 as usize);
     unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
     wait_for("快捷键分组", 60, || differs(&studio_page("keys-group"), &top) > 2);
     let group = studio_page("keys-group");
