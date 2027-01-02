@@ -1,4 +1,5 @@
 import { GENERATED_COUNTS } from './pkg/catalog-counts';
+import { RELEASE_TAG } from './release';
 
 export type Lang = 'zh' | 'en';
 export type StageSection = 'animals' | 'outfits' | 'actions';
@@ -928,8 +929,8 @@ export const COPY: Record<Lang, CopyBundle> = {
     heroLines: ['一只小宠', '跟着光标', '住进桌面'],
     heroLead: (c) =>
       `这只追着你鼠标跑的小家伙不是视频，而是正在网页里实时运行的 DeskPaw 桌宠。内置 ${c.characters} 只动物、${c.outfits} 件服饰与 ${c.idleMoves} 种闲置小动作，现已发布 Windows 10/11 正式版。`,
-    downloadCta: '下载 Windows 版 v1.0.0',
-    downloadNote: 'v1.0.0 正式版已发布 · Windows 10/11 x64，解压即用',
+    downloadCta: `下载 Windows 版 ${RELEASE_TAG}`,
+    downloadNote: `${RELEASE_TAG} 正式版已发布 · Windows 10/11 x64，解压即用`,
     exploreBtn: '往下滑看展示',
     playgroundJumpBtn: '直接去体验区',
     fallbackNotice: '当前浏览器未启用 WebGL，无法运行实时宠物光标与互动体验区；页面已切换为静态预览图，文字介绍、切换展示与链接均可正常浏览。',
@@ -1039,8 +1040,8 @@ export const COPY: Record<Lang, CopyBundle> = {
         '配置文件：保存在 %LOCALAPPDATA%\\DeskPaw，解压即用、免安装运行',
         '后续计划：共用部分已与系统层分离，macOS 版正在开发中',
       ],
-      downloadCardTitle: '下载 Windows 正式版 v1.0.0',
-      downloadCardBody: 'DeskPaw Windows v1.0.0 正式版已发布，支持 Windows 10/11（64 位），解压即用、免安装运行；支持软件自动更新与 7 类独立内容包，也可先在上方体验区试玩。',
+      downloadCardTitle: `下载 Windows 正式版 ${RELEASE_TAG}`,
+      downloadCardBody: `DeskPaw Windows ${RELEASE_TAG} 正式版已发布，支持 Windows 10/11（64 位），解压即用、免安装运行；支持软件自动更新与 7 类独立内容包，也可先在上方体验区试玩。首个内容包新增海狸、鲨鱼、鳄鱼、熊猫、白菜狗，需要 v1.0.1，在软件里点「更新」安装。`,
       faqEyebrow: '常见问题',
       faqTitle: '你可能关心的几件事',
       faq: (c) => [
@@ -1062,7 +1063,7 @@ export const COPY: Record<Lang, CopyBundle> = {
         },
         {
           q: '下载后需要安装吗？怎么移除？',
-          a: '无需安装。下载 Windows v1.0.0 压缩包并解压到任意目录，双击 deskpaw.exe 即可运行；配置文件保存在 %LOCALAPPDATA%\\DeskPaw。需要移除时，若开启过开机自启请先在设置页关闭，退出程序后直接清除程序目录即可。',
+          a: `无需安装。下载 Windows ${RELEASE_TAG} 压缩包并解压到任意目录，双击 deskpaw.exe 即可运行；配置文件保存在 %LOCALAPPDATA%\\DeskPaw。需要移除时，若开启过开机自启请先在设置页关闭，退出程序后直接清除程序目录即可。`,
         },
       ],
     },
@@ -1105,8 +1106,8 @@ export const COPY: Record<Lang, CopyBundle> = {
     heroLines: ['A TINY PET', 'THAT CHASES', 'YOUR CURSOR'],
     heroLead: (c) =>
       `The pet chasing your pointer right now isn't a video—it's a live DeskPaw pet running right in this tab. ${c.characters} built-in animals, ${c.outfits} outfit pieces, and ${c.idleMoves} idle moves—available now for Windows 10/11.`,
-    downloadCta: 'Download Windows v1.0.0',
-    downloadNote: 'v1.0.0 out now · Windows 10/11 x64, unzip and run',
+    downloadCta: `Download Windows ${RELEASE_TAG}`,
+    downloadNote: `${RELEASE_TAG} out now · Windows 10/11 x64, unzip and run`,
     exploreBtn: 'Scroll the Showcase',
     playgroundJumpBtn: 'Jump to Playground',
     fallbackNotice: 'WebGL is unavailable in this browser, so the live pet cursor and interactive playground cannot run. Showing static previews instead; all text, showcase switching, and links remain readable.',
@@ -1216,8 +1217,8 @@ export const COPY: Record<Lang, CopyBundle> = {
         'Storage: Unzip-and-run portable archive; settings stored locally in %LOCALAPPDATA%\\DeskPaw',
         'Roadmap: Shared core is separated from Windows code; macOS support is in progress',
       ],
-      downloadCardTitle: 'Download Windows v1.0.0',
-      downloadCardBody: 'DeskPaw v1.0.0 for Windows 10/11 (x64) is out now. Unzip and run with no installer required, with signed auto-updates and 7 independent content pack types—or try the live playground above first.',
+      downloadCardTitle: `Download Windows ${RELEASE_TAG}`,
+      downloadCardBody: `DeskPaw ${RELEASE_TAG} for Windows 10/11 (x64) is out now. Unzip and run with no installer required, with signed auto-updates and 7 independent content pack types—or try the live playground above first. The first content pack adds Beaver, Shark, Crocodile, Panda, and Cabbage Dog (requires v1.0.1; click "Updates" in the app to install).`,
       faqEyebrow: 'FAQ',
       faqTitle: 'Common Questions',
       faq: (c) => [
@@ -1239,7 +1240,7 @@ export const COPY: Record<Lang, CopyBundle> = {
         },
         {
           q: 'How do I install or uninstall DeskPaw?',
-          a: 'No installer needed. Download the Windows v1.0.0 zip from GitHub Releases, unzip it anywhere, and double-click deskpaw.exe to run. Settings live in %LOCALAPPDATA%\\DeskPaw. To remove it, turn off Launch at Startup in Settings if enabled, quit DeskPaw, and delete the folder.',
+          a: `No installer needed. Download the Windows ${RELEASE_TAG} zip from GitHub Releases, unzip it anywhere, and double-click deskpaw.exe to run. Settings live in %LOCALAPPDATA%\\DeskPaw. To remove it, turn off Launch at Startup in Settings if enabled, quit DeskPaw, and delete the folder.`,
         },
       ],
     },

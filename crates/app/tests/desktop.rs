@@ -806,8 +806,7 @@ fn custom_hotkeys(own: &[[u8; 4]]) {
     };
     let mut child = launch_in(root.path(), "layered", own);
     combo(1);
-    wait_log(&mut child, "设置窗口：已显示", 1);
-    let first = studio_shown(&mut child, "keys-open");
+    let first = wait_studio_shown(&mut child, 1, "keys-open");
     click_studio(704, 34);
     wait_for("快捷键设置页", 60, || differs(&studio_page("keys-top"), &first) > 10);
     let top = studio_page("keys-top");
@@ -862,7 +861,7 @@ fn custom_hotkeys(own: &[[u8; 4]]) {
     pump(Duration::from_millis(400));
     assert!(overlay().is_some());
     combo(1);
-    wait_log(&mut child, "设置窗口：已显示", 1);
+    wait_studio_ready(&mut child, 1);
     quit(child, own, "快捷键占用");
     unsafe { UnregisterHotKey(None, 77) }.unwrap();
 }
@@ -991,6 +990,16 @@ fn click_studio(x: i32, y: i32) {
     send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
 }
 
+/// 等设置窗口第 `times` 次完成创建、显示与首帧绘制。
+///
+/// 必须等日志出现「设置窗口：已显示」，不能只等 `studio().is_some()`：
+/// 窗口创建时不可见且非置顶，若在 `ShowWindow` / `SetForegroundWindow` 完成前就由测试线程调用
+/// `SetWindowPos(HWND_TOPMOST)`，竞态会使设置窗口留在测试用全屏置顶白窗（`Backdrop`）下方。
+fn wait_studio_ready(child: &mut Child, times: usize) -> HWND {
+    wait_log(child, "设置窗口：已显示", times);
+    studio().expect("设置窗口已显示但找不到窗口句柄")
+}
+
 /// 让设置窗口在白色窗口上面，并确认画出了内容。
 fn studio_shown(child: &mut Child, name: &str) -> Vec<[u8; 4]> {
     let hwnd = studio().expect("没有设置窗口");
@@ -1001,6 +1010,12 @@ fn studio_shown(child: &mut Child, name: &str) -> Vec<[u8; 4]> {
         differs(&page, &vec![page[0]; page.len()]) > 20
     });
     studio_page(name)
+}
+
+/// 等设置窗口第 `times` 次显示完成，置到白色背景之上并确认有画面。
+fn wait_studio_shown(child: &mut Child, times: usize, name: &str) -> Vec<[u8; 4]> {
+    wait_studio_ready(child, times);
+    studio_shown(child, name)
 }
 
 fn quit(mut child: Child, own: &[[u8; 4]], how: &str) {
@@ -1025,8 +1040,7 @@ fn settings_window(own: &[[u8; 4]]) {
         } else {
             open_studio();
         }
-        wait_log(&mut child, "设置窗口：已显示", round);
-        let mut before = studio_shown(&mut child, &format!("studio-{round}-0"));
+        let mut before = wait_studio_shown(&mut child, round, &format!("studio-{round}-0"));
         for (page, x) in [(1, 480), (2, 592), (3, 704), (0, 368)] {
             click_studio(x, 34);
             let name = format!("studio-{round}-{page}");
@@ -1111,9 +1125,8 @@ fn resizes_smoothly(display: &str, own: &[[u8; 4]]) {
         overlay().is_some() && look().0.dark > 200
     });
     open_studio();
-    wait_log(&mut child, "设置窗口：已显示", 1);
     // 设置窗口放在小猫下方，不挡住它
-    let settings = studio().unwrap();
+    let settings = wait_studio_ready(&mut child, 1);
     unsafe { SetWindowPos(settings, Some(HWND_TOPMOST), 0, 400, 0, 0, SWP_NOSIZE) }.unwrap();
     let page = studio_page(&format!("{display}-resize-studio"));
     click_studio(704, 34);
@@ -1218,7 +1231,7 @@ fn opens_settings_on_start(own: &[[u8; 4]]) {
     };
 
     let mut child = start(&[]);
-    wait_log(&mut child, "设置窗口：已显示", 1);
+    wait_studio_ready(&mut child, 1);
     let log = log_of(&child);
     assert!(log.find("已启动").unwrap() < log.find("设置窗口：").unwrap(), "设置窗口抢在小猫前面：\n{log}");
     studio_shown(&mut child, "open-on-start");
@@ -1227,8 +1240,7 @@ fn opens_settings_on_start(own: &[[u8; 4]]) {
 
     // 窗口关着：重新打开。窗口开着但最小化了：恢复，不另开一个
     open_again(&mut child);
-    wait_log(&mut child, "设置窗口：已显示", 2);
-    studio_shown(&mut child, "open-again");
+    wait_studio_shown(&mut child, 2, "open-again");
     let _ = unsafe { ShowWindow(studio().unwrap(), SW_MINIMIZE) };
     wait_for("设置窗口最小化", 10, || unsafe { IsIconic(studio().unwrap()) }.as_bool());
     open_again(&mut child);
@@ -1255,7 +1267,7 @@ fn opens_settings_on_start(own: &[[u8; 4]]) {
     pump(Duration::from_secs(3));
     assert!(studio().is_none() && !log_of(&child).contains("设置窗口"), "关掉开关后仍然弹出设置");
     open_again(&mut child);
-    wait_log(&mut child, "设置窗口：已显示", 1);
+    wait_studio_ready(&mut child, 1);
     quit(child, own, "开着设置窗口时退出");
 
     // 开关打开，但不是手动打开的
@@ -1323,8 +1335,7 @@ fn survives_faults(own: &[[u8; 4]]) {
         open_studio();
         wait_log(&mut child, "改用软件渲染", 1);
         wait_log(&mut child, "设置窗口：使用 ", if fault == "studio-lost" { 2 } else { 1 });
-        wait_log(&mut child, "设置窗口：已显示", 1);
-        let before = studio_shown(&mut child, fault);
+        let before = wait_studio_shown(&mut child, 1, fault);
         click_studio(480, 34);
         wait_for("改用软件渲染后换页", 60, || {
             assert_running(&mut child);
@@ -1413,12 +1424,11 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
         store.flush().unwrap();
     }
     let env_key = [("DESKPAW_AUTOSTART_NAME", key.name.as_str())];
-    let open_bottom_settings = |child: &mut Child, tag: &str| {
-        if studio().is_none() {
+    let open_bottom_settings = |child: &mut Child, auto_open: bool, tag: &str| {
+        if !auto_open {
             open_studio();
         }
-        wait_for("设置窗口打开", 60, || studio().is_some());
-        let first = studio_shown(child, &format!("{tag}-open"));
+        let first = wait_studio_shown(child, 1, &format!("{tag}-open"));
         click_studio(704, 34);
         wait_for("换到设置页", 60, || differs(&studio_page(&format!("{tag}-settings")), &first) > 10);
         let top = studio_page(&format!("{tag}-settings"));
@@ -1430,7 +1440,7 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
     // 1. 打开设置页点「开机自动启动」：登记正确；再点一次：登记消失且不留残余；再点一次开启供后续启动测试。
     let mut child = run_file_env(Path::new(EXE), &root, &["--display", "layered"], &env_key);
     wait_for("程序启动", 30, || overlay().is_some() && arrow() != own);
-    open_bottom_settings(&mut child, "autostart-1");
+    open_bottom_settings(&mut child, true, "autostart-1");
     assert_eq!(key.read_run(), None, "默认不应有开机启动登记");
     let expected_exe = format!("\"{EXE}\" --background");
 
@@ -1500,7 +1510,7 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
     pump(Duration::from_secs(1));
     assert_eq!(key.read_approved().as_deref(), Some(disabled_blob.as_slice()), "程序不得自己解除任务管理器禁用");
     assert_eq!(key.read_run().as_deref(), Some(expected_moved.as_str()), "被禁用时不得自动改写路径");
-    open_bottom_settings(&mut child, "autostart-tm");
+    open_bottom_settings(&mut child, false, "autostart-tm");
     click_studio(890, 218);
     wait_for("设置里重新打开后恢复启动项", 10, || {
         key.read_approved().is_none() && key.read_run().as_deref() == Some(expected_exe.as_str())
@@ -1513,7 +1523,7 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
     let err_env = [("DESKPAW_AUTOSTART_NAME", key.name.as_str()), ("DESKPAW_FAULT", "autostart-error")];
     let mut child = run_file_env(Path::new(EXE), &root, &["--background", "--display", "layered"], &err_env);
     wait_for("写入失败测试启动", 30, || overlay().is_some() && arrow() != own);
-    open_bottom_settings(&mut child, "autostart-err");
+    open_bottom_settings(&mut child, false, "autostart-err");
     let before_err = studio_page("autostart-before-err");
     click_studio(890, 218);
     wait_log(&mut child, "开机自动启动修改失败：", 1);
@@ -1751,7 +1761,7 @@ fn upgrades_when_the_balloon_is_clicked(trial: &Path, site: &Path, own: &[[u8; 4
     wait_for("自动检查并下载", 60, || run.state("new.manifest").exists());
     assert!(run.is_old(), "重启之前不应替换");
     // 手动打开的旧版带着设置窗口，换新版时要一起关掉，新版也不再弹
-    wait_for("旧版打开设置窗口", 60, || studio().is_some());
+    wait_studio_ready(&mut old, 1);
     assert!(old.try_wait().unwrap().is_none(), "不应自己重启");
 
     // 相当于点了托盘弹出的提示。旧版确认新版本正常后才退出
@@ -1950,8 +1960,7 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     wait_for("关闭解压提示", 5, || unpack().is_none());
     assert_running(&mut child);
     open_studio();
-    wait_log(&mut child, "设置窗口：已显示", 1);
-    let initial = studio_shown(&mut child, "content-open");
+    let initial = wait_studio_shown(&mut child, 1, "content-open");
     // 切到设置页并滚到底部「更新」一栏（角色/换装/动作/设置 四个顶栏标签，设置在 x=704）
     click_studio(704, 34);
     wait_for("切到设置页", 60, || differs(&studio_page("content-settings-top"), &initial) > 10);
@@ -2180,8 +2189,7 @@ fn maid_set_startup(own: &[[u8; 4]]) {
     };
     let before = purple("before-wizard");
     open_studio();
-    wait_log(&mut child, "设置窗口：已显示", 1);
-    let first = studio_shown(&mut child, "wizard-studio");
+    let first = wait_studio_shown(&mut child, 1, "wizard-studio");
     click_studio(480, 34);
     wait_for("换装页", 60, || differs(&studio_page("wizard-wardrobe"), &first) > 10);
     let hats = studio_page("wizard-wardrobe");

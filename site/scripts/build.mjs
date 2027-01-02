@@ -29,9 +29,19 @@ const singleFileOut = singleFileIdx >= 0 ? path.resolve(process.cwd(), args[sing
 const THUMBS_PKG_DIR = path.join(PKG_DIR, 'thumbs');
 const DEMO_MANIFEST = path.join(SITE_DIR, 'demo-manifest.json');
 const OG_CARD_PKG = path.join(PKG_DIR, 'og-card.png');
+const RELEASE_TS = path.join(SITE_DIR, 'src', 'release.ts');
 
 function loadDemoManifest() {
   return JSON.parse(fs.readFileSync(DEMO_MANIFEST, 'utf8'));
+}
+
+function loadReleaseTag() {
+  const src = fs.readFileSync(RELEASE_TS, 'utf8');
+  const match = src.match(/export const RELEASE_VERSION = '(\d+\.\d+\.\d+)';/);
+  if (!match) {
+    throw new Error(`Could not find RELEASE_VERSION in ${RELEASE_TS}`);
+  }
+  return `v${match[1]}`;
 }
 
 function findTool(name, versionFlag = '--version') {
@@ -199,17 +209,23 @@ async function generateCatalogCounts() {
   return counts;
 }
 
-function renderIndexHtml(counts) {
-  let html = fs.readFileSync(path.join(SITE_DIR, 'index.html'), 'utf8');
-  return html
+function renderIndexHtml(counts, releaseTag) {
+  const html = fs
+    .readFileSync(path.join(SITE_DIR, 'index.html'), 'utf8')
     .replaceAll('__DESKPAW_CHARACTER_COUNT__', String(counts.characters))
     .replaceAll('__DESKPAW_OUTFIT_COUNT__', String(counts.outfits))
     .replaceAll('__DESKPAW_SET_COUNT__', String(counts.sets))
     .replaceAll('__DESKPAW_IDLE_MOVE_COUNT__', String(counts.idleMoves))
-    .replaceAll('__DESKPAW_ACT_COUNT__', String(counts.acts));
+    .replaceAll('__DESKPAW_ACT_COUNT__', String(counts.acts))
+    .replaceAll('__DESKPAW_RELEASE_TAG__', releaseTag);
+  const leftover = html.match(/__DESKPAW_[A-Z0-9_]+__/g);
+  if (leftover) {
+    throw new Error(`Unreplaced placeholder(s) in site/index.html: ${[...new Set(leftover)].join(', ')}`);
+  }
+  return html;
 }
 
-async function buildDist(counts) {
+async function buildDist(counts, releaseTag) {
   console.log('[3/4] Bundling site + render worker into site/dist/...');
   fs.rmSync(DIST_DIR, { recursive: true, force: true });
   fs.mkdirSync(path.join(DIST_DIR, 'pkg'), { recursive: true });
@@ -240,7 +256,7 @@ async function buildDist(counts) {
     outfile: path.join(DIST_DIR, 'style.css'),
   });
 
-  fs.writeFileSync(path.join(DIST_DIR, 'index.html'), renderIndexHtml(counts), 'utf8');
+  fs.writeFileSync(path.join(DIST_DIR, 'index.html'), renderIndexHtml(counts, releaseTag), 'utf8');
   fs.copyFileSync(path.join(PKG_DIR, 'deskpaw_web_bg.wasm'), path.join(DIST_DIR, 'pkg', 'deskpaw_web_bg.wasm'));
   copyDir(path.join(PUBLIC_DIR, 'fonts'), path.join(DIST_DIR, 'fonts'));
   // Copy ONLY fallback PNGs belonging to curated demo characters (no unused animals!)
@@ -265,7 +281,7 @@ async function buildDist(counts) {
   reportSizes();
 }
 
-async function buildSingleFile(outPath, counts) {
+async function buildSingleFile(outPath, counts, releaseTag) {
   console.log(`[4/4] Packing double-click single-file preview -> ${outPath}`);
 
   // Build classic IIFE bundle (works directly on file:// without module CORS restrictions!).
@@ -339,7 +355,7 @@ async function buildSingleFile(outPath, counts) {
 
   const wasmB64 = fs.readFileSync(path.join(PKG_DIR, 'deskpaw_web_bg.wasm')).toString('base64');
 
-  let html = renderIndexHtml(counts);
+  let html = renderIndexHtml(counts, releaseTag);
   html = html.replace('<link rel="stylesheet" href="./style.css" />', () => `<style>${cssCode}</style>`);
   for (const [id, uri] of Object.entries(fallbackMap)) {
     html = html.replaceAll(`./fallbacks/${id}.png`, uri);
@@ -422,9 +438,10 @@ async function main() {
   }
   buildThumbs();
   const counts = await generateCatalogCounts();
-  await buildDist(counts);
+  const releaseTag = loadReleaseTag();
+  await buildDist(counts, releaseTag);
   if (singleFileOut) {
-    await buildSingleFile(singleFileOut, counts);
+    await buildSingleFile(singleFileOut, counts, releaseTag);
   }
   if (serveMode) {
     serveDist();
